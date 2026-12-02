@@ -13,7 +13,8 @@
 | [proposal.md](proposal.md) | Thesis Proposal | Затверджено |
 | [0_intro.md](0_intro.md) | Вступ (науковий апарат) | Готово |
 | [1_analysis.md](1_analysis.md) | Розділ 1. Аналіз предметної області та постановка задачі | Готово (Розділ 1 сформовано) |
-| [2_design.md](2_design.md) | Розділ 2. Проєктування архітектури програмної системи | У роботі (2.1–2.3 готово) |
+| [2_design.md](2_design.md) | Розділ 2. Проєктування архітектури програмної системи | Done (2.1–2.7) |
+| [api/openapi.yaml](api/openapi.yaml) | Контракт API (OpenAPI 3.1.0) | Готово |
 | [srs.md](srs.md) | Специфікація вимог (ISO/IEC/IEEE 29148) | Готово |
 | [adr/](adr/) | Architecture Decision Records | ADR-001 Approved |
 | [3_implementation.md](3_implementation.md) | Розділ 3. Програмна реалізація, тестування та експериментальне дослідження | Заплановано |
@@ -35,6 +36,16 @@ Markdown-версія: [1_analysis.md](1_analysis.md).
 | C4 Level 3 — Component (Delivery Worker) | [2_design.md#diagram-level3](2_design.md#diagram-level3) |
 | ADR-001: механізм планування відкладених спроб доставки (Approved) | [adr/0001-choice-of-technology.md](adr/0001-choice-of-technology.md) |
 | Звіти ШІ-аудитів (AI Disclosure) | [ai-logs/](ai-logs/) |
+
+## Розділ 2: дані, API та логіка (ЛР№6)
+
+| Артефакт | Файл |
+|---|---|
+| Схема даних: ERD v2 (16 таблиць), обмеження, індекси, ролі СУБД і RLS | [2_design.md#24-проєктування-та-документування-моделей-даних](2_design.md#24-проєктування-та-документування-моделей-даних) |
+| Контракт API: OpenAPI 3.1.0, 28 операцій, вихідний вебхук | [api/openapi.yaml](api/openapi.yaml), опис — [2_design.md#25-специфікація-міжсервісних-контрактів-api-contracts](2_design.md#25-специфікація-міжсервісних-контрактів-api-contracts) |
+| Алгоритми критичних вузлів (OutboxRelay, DeliverTask, DrrDispatcher) з блок-схемами | [2_design.md#26-моделювання-логіки-критичних-вузлів-системи](2_design.md#26-моделювання-логіки-критичних-вузлів-системи) |
+| Інтеграційний аудит і Production Readiness Report | [2_design.md#27-інтеграційний-аудит-та-верифікація-цілісності-доменів](2_design.md#27-інтеграційний-аудит-та-верифікація-цілісності-доменів) |
+| Звіти ШІ-аудитів ЛР№6 | [ai-logs/](ai-logs/) (`lab6_*`) |
 
 ## Матриця нефункціональних вимог (NFRs Matrix)
 

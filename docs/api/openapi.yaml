@@ -1,0 +1,1894 @@
+openapi: 3.1.0
+info:
+  title: Webhook Delivery Platform API
+  version: 1.0.0
+  summary: Прийом подій і керування доставкою вебхуків
+  description: |
+    Контракт контейнера «API прийому та керування» (C4 Level 2, розділ 2.1.2).
+    Споживачі: система-постачальник подій (API-ключ з областю `events:write`)
+    і портал адміністрування Next.js у режимі BFF (Bearer JWT, OIDC).
+
+    Ізоляція середовищ клієнтів (SRS-NFR-SEC-11): `environment_id` не передається
+    в шляху чи тілі запиту: API-ключ визначає середовище однозначно; для PortalJwt
+    BFF передає заголовок `X-Environment-Id`, а сервер перевіряє членство. Звернення до
+    об'єкта іншого середовища повертає 404, як і до неіснуючого.
+
+    Помилки — `application/problem+json` (RFC 9457) з типами з каталогу
+    `https://docs.webhooks.example.test/problems/{type}`.
+  license:
+    name: Proprietary
+    identifier: LicenseRef-Proprietary
+servers:
+  - url: https://api.webhooks.example.test
+    description: Вхідний контролер стенда (TLS 1.3)
+  - url: http://localhost:3000
+    description: Локальний доступ оператора через kubectl port-forward
+tags:
+  - name: Events
+    description: Прийом і стирання подій (контекст Ingestion)
+  - name: EventTypes
+    description: Реєстр типів подій і версій JSON Schema (SRS-FUN-11)
+  - name: Endpoints
+    description: Endpoint-и отримувачів і секрети підпису (SRS-FUN-06)
+  - name: Subscriptions
+    description: Підписки endpoint-ів на типи подій (SRS-FUN-02.3)
+  - name: Attempts
+    description: Журнал спроб доставки (SRS-FUN-07.1–07.2)
+  - name: DeadLetter
+    description: Перегляд DLQ і повторне надсилання (SRS-FUN-03.6)
+  - name: ApiKeys
+    description: API-ключі середовища клієнта (SRS-FUN-09)
+  - name: Environments
+    description: Середовища клієнтів — лише platform_operator (SRS-FUN-12)
+  - name: Health
+    description: Проби Kubernetes (SRS-NFR-REL-16)
+
+security:
+  - PortalJwt: [env_admin]
+
+paths:
+  /v1/events:
+    post:
+      tags: [Events]
+      operationId: publishEvent
+      summary: Опублікувати подію
+      description: |
+        Валідує `data` за JSON Schema зареєстрованої версії типу (SRS-FUN-01.2),
+        фіксує подію і запис outbox в одній транзакції (SRS-FUN-01.6) і повертає
+        202 з `event_id` (SRS-FUN-01.7). Ліміт частоти — Token Bucket
+        середовища клієнта (SRS-FUN-05.1). Середовище в стані `suspended` або
+        `deleting` — 403; доставка вже прийнятих подій триває.
+      security:
+        - ApiKey: ['events:write']
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EventCreate'
+      responses:
+        '202':
+          description: Подію прийнято. Повторний запит з тим самим `Idempotency-Key` і тілом повертає ту саму відповідь (SRS-FUN-01.4).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EventAccepted'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/IdempotencyInProgress'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '422':
+          $ref: '#/components/responses/UnprocessableContent'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        default:
+          $ref: '#/components/responses/InternalError'
+
+  /v1/events/{event_id}:
+    parameters:
+      - $ref: '#/components/parameters/EventId'
+    delete:
+      tags: [Events]
+      operationId: eraseEvent
+      summary: Стерти payload події (GDPR ст. 17)
+      description: |
+        Позначає подію для стирання: payload вилучається з СУБД і DLQ ≤ 30 діб;
+        у брокері та резервних копіях — закінченням строку зберігання (SRS-NFR-SEC-09).
+      responses:
+        '202':
+          description: Стирання заплановано
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErasureAccepted'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        default:
+          $ref: '#/components/responses/InternalError'
+
+  /v1/event-types:
+    get:
+      tags: [EventTypes]
+      operationId: listEventTypes
+      summary: Перелік типів подій середовища
+      security:
+        - PortalJwt: [env_admin, env_viewer]
+      parameters:
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Cursor'
+        - name: include_archived
+          in: query
+          required: false
+          schema:
+            type: boolean
+            default: false
+      responses:
+        '200':
+          description: Сторінка типів подій
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EventTypePage'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        default:
+          $ref: '#/components/responses/InternalError'
+    post:
+      tags: [EventTypes]
+      operationId: createEventType
+      summary: Зареєструвати тип події з першою версією схеми
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EventTypeCreate'
+      responses:
+        '201':
+          description: Тип створено
+          headers:
+            Location:
+              $ref: '#/components/headers/Location'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EventType'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/UnprocessableContent'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        default:
+          $ref: '#/components/responses/InternalError'
+
+  /v1/event-types/{event_type_id}/versions:
+    parameters:
+      - $ref: '#/components/parameters/EventTypeId'
+    post:
+      tags: [EventTypes]
+      operationId: createEventTypeVersion
+      summary: Додати нову версію JSON Schema (несумісна зміна — SRS-FUN-11)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EventTypeVersionCreate'
+      responses:
+        '201':
+          description: Версію створено
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EventTypeVersion'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/UnprocessableContent'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        default:
+          $ref: '#/components/responses/InternalError'
+
+  /v1/event-types/{event_type_id}/archive:
+    parameters:
+      - $ref: '#/components/parameters/EventTypeId'
+    post:
+      tags: [EventTypes]
+      operationId: archiveEventType
+      summary: Архівувати тип події
+      description: Нові події архівованого типу відхиляються 422 (SRS-FUN-01.3).
+      responses:
+        '204':
+          description: Тип архівовано
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        default:
+          $ref: '#/components/responses/InternalError'
+
+  /v1/endpoints:
+    get:
+      tags: [Endpoints]
+      operationId: listEndpoints
+      summary: Перелік endpoint-ів середовища
+      security:
+        - PortalJwt: [env_admin, env_viewer]
+      parameters:
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Cursor'
+        - name: status
+          in: query
+          required: false
+          schema:
+            $ref: '#/components/schemas/EndpointStatus'
+      responses:
+        '200':
+          description: Сторінка endpoint-ів
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EndpointPage'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        default:
+          $ref: '#/components/responses/InternalError'
+    post:
+      tags: [Endpoints]
+      operationId: createEndpoint
+      summary: Зареєструвати endpoint
+      description: |
+        URL перевіряється SSRF-фільтром (SRS-FUN-04.5, SRS-NFR-SEC-05).
+        Секрет підпису генерує сервер і повертає один раз (SRS-NFR-SEC-03).
+        Ліміт — 100 endpoint-ів на середовище (SRS-NFR-SEC-18).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EndpointCreate'
+      responses:
+        '201':
+          description: Endpoint створено
+          headers:
+            Location:
+              $ref: '#/components/headers/Location'
+            ETag:
+              $ref: '#/components/headers/ETag'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EndpointCreated'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '422':
+          $ref: '#/components/responses/UnprocessableContent'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        default:
+          $ref: '#/components/responses/InternalError'
+
+  /v1/endpoints/{endpoint_id}:
+    parameters:
+      - $ref: '#/components/parameters/EndpointId'
+    get:
+      tags: [Endpoints]
+      operationId: getEndpoint
+      summary: Отримати endpoint
+      security:
+        - PortalJwt: [env_admin, env_viewer]
+      responses:
+        '200':
+          description: Endpoint
+          headers:
+            ETag:
+              $ref: '#/components/headers/ETag'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Endpoint'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        default:
+          $ref: '#/components/responses/InternalError'
+    patch:
+      tags: [Endpoints]
+      operationId: updateEndpoint
+      summary: Змінити параметри endpoint-а
+      description: |
+        Оптимістичне блокування за `version` (ETag / If-Match).
+        `status: disabled` — сервер встановлює `disabled_reason = manual`, `disabled_at`
+        і асинхронно переводить незавершені завдання в DLQ (`endpoint_disabled`).
+        `status: active` повторно вмикає endpoint: `disabled_reason`, `disabled_at` і
+        ознака надісланого сповіщення обнуляються, вікно 72 год (SRS-FUN-06.3) відраховується від моменту ввімкнення.
+        `ordered` після створення не змінюється.
+      parameters:
+        - $ref: '#/components/parameters/IfMatch'
+      requestBody:
+        required: true
+        content:
+          application/merge-patch+json:
+            schema:
+              $ref: '#/components/schemas/EndpointUpdate'
+      responses:
+        '200':
+          description: Endpoint змінено
+          headers:
+            ETag:
+              $ref: '#/components/headers/ETag'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Endpoint'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '412':
+          $ref: '#/components/responses/PreconditionFailed'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '422':
+          $ref: '#/components/responses/UnprocessableContent'
+        '428':
+          $ref: '#/components/responses/PreconditionRequired'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        default:
+          $ref: '#/components/responses/InternalError'
+    delete:
+      tags: [Endpoints]
+      operationId: deleteEndpoint
+      summary: Вилучити endpoint (м'яке вилучення)
+      description: Незавершені завдання endpoint-а асинхронно переходять у DLQ з причиною `endpoint_disabled`.
+      responses:
+        '204':
+          description: Endpoint вилучено
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        default:
+          $ref: '#/components/responses/InternalError'
+
+  /v1/endpoints/{endpoint_id}/secret/rotate:
+    parameters:
+      - $ref: '#/components/parameters/EndpointId'
+    post:
+      tags: [Endpoints]
+      operationId: rotateEndpointSecret
+      summary: Ротувати секрет підпису
+      description: |
+        Створює новий секрет; старий діє ще `transition_hours` годин, протягом
+        яких запити мають два підписи (SRS-FUN-06.2). 409 — попередній перехідний
+        період ще триває (одночасно активні не більше двох секретів).
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SecretRotationRequest'
+      responses:
+        '201':
+          description: Новий секрет (показується один раз)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SecretRotated'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        default:
+          $ref: '#/components/responses/InternalError'
+
+  /v1/endpoints/{endpoint_id}/attempts:
+    parameters:
+      - $ref: '#/components/parameters/EndpointId'
+    get:
+      tags: [Attempts]
+      operationId: listEndpointAttempts
+      summary: Журнал спроб доставки endpoint-а
+      description: Keyset-пагінація за `(started_at DESC, task_id, attempt)` (індекс розділу 2.4.3).
+      security:
+        - PortalJwt: [env_admin, env_viewer]
+      parameters:
+        - name: from
+          in: query
+          required: false
+          schema:
+            type: string
+            format: date-time
+        - name: to
+          in: query
+          required: false
+          schema:
+            type: string
+            format: date-time
+        - name: outcome
+          in: query
+          required: false
+          schema:
+            $ref: '#/components/schemas/AttemptOutcome'
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Cursor'
+      responses:
+        '200':
+          description: Сторінка спроб
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AttemptPage'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        default:
+          $ref: '#/components/responses/InternalError'
+
+  /v1/subscriptions:
+    get:
+      tags: [Subscriptions]
+      operationId: listSubscriptions
+      summary: Перелік підписок
+      security:
+        - PortalJwt: [env_admin, env_viewer]
+      parameters:
+        - name: endpoint_id
+          in: query
+          required: false
+          schema:
+            type: string
+            format: uuid
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Cursor'
+      responses:
+        '200':
+          description: Сторінка підписок
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SubscriptionPage'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        default:
+          $ref: '#/components/responses/InternalError'
+    post:
+      tags: [Subscriptions]
+      operationId: createSubscription
+      summary: Створити підписку
+      description: |
+        Ліміт — 1 000 підписок на середовище (SRS-NFR-SEC-18).
+        409 — невилучена (увімкнена чи вимкнена) підписка цього endpoint-а на цей тип уже існує.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SubscriptionCreate'
+      responses:
+        '201':
+          description: Підписку створено
+          headers:
+            Location:
+              $ref: '#/components/headers/Location'
+            ETag:
+              $ref: '#/components/headers/ETag'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Subscription'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/UnprocessableContent'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        default:
+          $ref: '#/components/responses/InternalError'
+
+  /v1/subscriptions/{subscription_id}:
+    parameters:
+      - $ref: '#/components/parameters/SubscriptionId'
+    patch:
+      tags: [Subscriptions]
+      operationId: updateSubscription
+      summary: Змінити фільтр або ввімкнення підписки
+      parameters:
+        - $ref: '#/components/parameters/IfMatch'
+      requestBody:
+        required: true
+        content:
+          application/merge-patch+json:
+            schema:
+              $ref: '#/components/schemas/SubscriptionUpdate'
+      responses:
+        '200':
+          description: Підписку змінено
+          headers:
+            ETag:
+              $ref: '#/components/headers/ETag'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Subscription'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '412':
+          $ref: '#/components/responses/PreconditionFailed'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '422':
+          $ref: '#/components/responses/UnprocessableContent'
+        '428':
+          $ref: '#/components/responses/PreconditionRequired'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        default:
+          $ref: '#/components/responses/InternalError'
+    delete:
+      tags: [Subscriptions]
+      operationId: deleteSubscription
+      summary: Вилучити підписку
+      responses:
+        '204':
+          description: Підписку вилучено
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        default:
+          $ref: '#/components/responses/InternalError'
+
+  /v1/dlq:
+    get:
+      tags: [DeadLetter]
+      operationId: listDlqTasks
+      summary: Перелік завдань у DLQ
+      security:
+        - PortalJwt: [env_admin, env_viewer]
+      parameters:
+        - name: endpoint_id
+          in: query
+          required: false
+          schema:
+            type: string
+            format: uuid
+        - name: dlq_reason
+          in: query
+          required: false
+          schema:
+            $ref: '#/components/schemas/DlqReason'
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Cursor'
+      responses:
+        '200':
+          description: Сторінка DLQ
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DlqTaskPage'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        default:
+          $ref: '#/components/responses/InternalError'
+
+  /v1/dlq/{task_id}/replay:
+    parameters:
+      - $ref: '#/components/parameters/TaskId'
+    post:
+      tags: [DeadLetter]
+      operationId: replayDlqTask
+      summary: Повторно надіслати завдання з DLQ
+      description: |
+        Шлях зафіксовано SRS-FUN-03.6. `webhook-id` (= `task_id`) зберігається,
+        `webhook-timestamp` і підпис формуються заново; `run` збільшується на 1,
+        `run_attempt` скидається. Для упорядкованого endpoint-а завдання отримує
+        новий `ordering_seq`. 409 — завдання не в DLQ, endpoint вимкнено або вилучено,
+        подію стерто. Доставка асинхронна.
+      responses:
+        '202':
+          description: Завдання повернуто до розкладу
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReplayAccepted'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        default:
+          $ref: '#/components/responses/InternalError'
+
+  /v1/api-keys:
+    get:
+      tags: [ApiKeys]
+      operationId: listApiKeys
+      summary: Перелік API-ключів середовища (без значень)
+      parameters:
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Cursor'
+      responses:
+        '200':
+          description: Сторінка ключів
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiKeyPage'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        default:
+          $ref: '#/components/responses/InternalError'
+    post:
+      tags: [ApiKeys]
+      operationId: createApiKey
+      summary: Створити API-ключ
+      description: Значення ключа (≥ 128 біт ентропії) повертається один раз; зберігається лише SHA-256 (SRS-NFR-SEC-01).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ApiKeyCreate'
+      responses:
+        '201':
+          description: Ключ створено
+          headers:
+            Location:
+              $ref: '#/components/headers/Location'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiKeyCreated'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '422':
+          $ref: '#/components/responses/UnprocessableContent'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        default:
+          $ref: '#/components/responses/InternalError'
+
+  /v1/api-keys/{key_id}/revoke:
+    parameters:
+      - $ref: '#/components/parameters/KeyId'
+    post:
+      tags: [ApiKeys]
+      operationId: revokeApiKey
+      summary: Відкликати API-ключ
+      description: Відкликаний ключ відхиляється ≤ 30 с після відкликання (SRS-FUN-09).
+      responses:
+        '204':
+          description: Ключ відкликано
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        default:
+          $ref: '#/components/responses/InternalError'
+
+  /v1/environments:
+    post:
+      tags: [Environments]
+      operationId: createEnvironment
+      summary: Створити середовище клієнта
+      servers:
+        - url: http://localhost:3000
+          description: Лише через kubectl port-forward
+      security:
+        - ApiKey: ['platform:admin']
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EnvironmentCreate'
+      responses:
+        '201':
+          description: Середовище створено
+          headers:
+            Location:
+              $ref: '#/components/headers/Location'
+            ETag:
+              $ref: '#/components/headers/ETag'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Environment'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/UnprocessableContent'
+        default:
+          $ref: '#/components/responses/InternalError'
+
+  /v1/environments/{environment_id}:
+    parameters:
+      - $ref: '#/components/parameters/EnvironmentId'
+    get:
+      tags: [Environments]
+      operationId: getEnvironment
+      summary: Отримати середовище клієнта (ETag для If-Match)
+      servers:
+        - url: http://localhost:3000
+          description: Лише через kubectl port-forward
+      security:
+        - ApiKey: ['platform:admin']
+      responses:
+        '200':
+          description: Середовище
+          headers:
+            ETag:
+              $ref: '#/components/headers/ETag'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Environment'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        default:
+          $ref: '#/components/responses/InternalError'
+    delete:
+      tags: [Environments]
+      operationId: deleteEnvironment
+      summary: Вилучити середовище клієнта (SRS-FUN-12)
+      description: |
+        Встановлює `status = deleting`, `deleted_at = now`, відкликає ключі середовища
+        і переводить незавершені завдання в DLQ (`endpoint_disabled`). Каскадне очищення
+        даних виконує фонове завдання (розділ 2.4.4). Операція асинхронна;
+        повторний виклик для середовища в стані `deleting` повертає 202 без змін.
+      servers:
+        - url: http://localhost:3000
+          description: Лише через kubectl port-forward
+      security:
+        - ApiKey: ['platform:admin']
+      parameters:
+        - $ref: '#/components/parameters/IfMatch'
+      responses:
+        '202':
+          description: Вилучення розпочато
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '412':
+          $ref: '#/components/responses/PreconditionFailed'
+        '428':
+          $ref: '#/components/responses/PreconditionRequired'
+        default:
+          $ref: '#/components/responses/InternalError'
+    patch:
+      tags: [Environments]
+      operationId: updateEnvironment
+      summary: Змінити квоти, вагу DRR або статус середовища
+      description: Для середовища в стані `deleting` зміна неможлива — 409.
+      servers:
+        - url: http://localhost:3000
+          description: Лише через kubectl port-forward
+      security:
+        - ApiKey: ['platform:admin']
+      parameters:
+        - $ref: '#/components/parameters/IfMatch'
+      requestBody:
+        required: true
+        content:
+          application/merge-patch+json:
+            schema:
+              $ref: '#/components/schemas/EnvironmentUpdate'
+      responses:
+        '200':
+          description: Середовище змінено
+          headers:
+            ETag:
+              $ref: '#/components/headers/ETag'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Environment'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '412':
+          $ref: '#/components/responses/PreconditionFailed'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '422':
+          $ref: '#/components/responses/UnprocessableContent'
+        '428':
+          $ref: '#/components/responses/PreconditionRequired'
+        default:
+          $ref: '#/components/responses/InternalError'
+
+  /healthz:
+    get:
+      tags: [Health]
+      operationId: liveness
+      summary: Liveness-проба (без перевірки залежностей)
+      security: []
+      responses:
+        '200':
+          description: Процес живий
+        default:
+          $ref: '#/components/responses/InternalError'
+
+  /readyz:
+    get:
+      tags: [Health]
+      operationId: readiness
+      summary: Readiness-проба (СУБД і брокер, тайм-аут ≤ 1 с)
+      security: []
+      responses:
+        '200':
+          description: Готовий приймати запити
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+webhooks:
+  deliveredEvent:
+    post:
+      tags: [Events]
+      operationId: receiveWebhook
+      summary: Запит, який платформа надсилає на endpoint отримувача
+      description: |
+        Standard Webhooks. Тіло — точні байти, прийняті від постачальника; якщо
+        постачальник не вказав `schema_version`, тіло її не містить (версія, за якою
+        валідовано `data`, зберігається в `events.schema_version`). `event_id` отримувач
+        не отримує: ідентифікатором доставки є `webhook-id` (= `task_id`).
+        Класифікація відповіді (SRS-FUN-03.3): 2xx — успіх; 408, 429, 5xx,
+        тайм-аут — тимчасова відмова; 410 — постійна відмова з вимкненням
+        endpoint-а; 3xx та інші 4xx — постійна відмова.
+      security: []
+      parameters:
+        - name: webhook-id
+          in: header
+          required: true
+          description: Ідентифікатор завдання доставки; однаковий для всіх спроб і replay (SRS-FUN-10)
+          schema:
+            type: string
+            format: uuid
+        - name: webhook-timestamp
+          in: header
+          required: true
+          description: Unix-час у секундах; допуск ±5 хв (SRS-NFR-SEC-04)
+          schema:
+            type: integer
+            minimum: 0
+        - name: webhook-signature
+          in: header
+          required: true
+          description: Підписи HMAC-SHA256 через пробіл; два підписи під час ротації (SRS-FUN-06.2)
+          schema:
+            type: string
+            pattern: '^v1,[A-Za-z0-9+/=]+( v1,[A-Za-z0-9+/=]+)*$'
+        - name: traceparent
+          in: header
+          required: false
+          description: Контекст трасування W3C (SRS-FUN-07.4)
+          schema:
+            $ref: '#/components/schemas/Traceparent'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EventCreate'
+      responses:
+        '2XX':
+          description: Доставлено
+        '410':
+          description: Постійна відмова; endpoint вимикається
+        default:
+          description: Тимчасова або постійна відмова за таблицею SRS-FUN-03.3
+
+components:
+  securitySchemes:
+    ApiKey:
+      type: http
+      scheme: bearer
+      bearerFormat: whk_<base62, 32 символи>
+      description: |
+        API-ключ середовища клієнта у заголовку `Authorization: Bearer whk_…`.
+        Області дії: `events:write` — ключ середовища клієнта; `platform:admin` —
+        лише ключ оператора платформи (environment_id = NULL), створюється поза API.
+        Операції керування доступні лише через `PortalJwt`.
+    PortalJwt:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: |
+        Access token провайдера ідентичності OIDC, отриманий BFF порталу
+        (Authorization Code + PKCE). Перевірка: `iss`, `aud`, `exp`, `nbf`;
+        алгоритми RS256 / ES256; строк дії ≤ 15 хв; розходження годинників ≤ 60 с
+        (SRS-NFR-SEC-12). Середовище обирає заголовок `X-Environment-Id`; роль
+        (`env_admin`, `env_viewer`) береться з memberships для пари (користувач, середовище),
+        без членства — 404.
+
+  parameters:
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: false
+      description: |
+        Ключ ідемпотентності (draft-ietf-httpapi-idempotency-key-header-09, Structured Field String).
+        Вікно — 24 год у межах середовища клієнта (SRS-FUN-01.4–01.5).
+      schema:
+        type: string
+        minLength: 3
+        maxLength: 257
+        pattern: '^"[\x20-\x21\x23-\x5B\x5D-\x7E]{1,255}"$'
+      example: '"order-8f14e45f-created"'
+    IfMatch:
+      name: If-Match
+      in: header
+      required: true
+      description: Значення ETag (версія ресурсу) для оптимістичного блокування
+      schema:
+        type: string
+        pattern: '^"[0-9]+"$'
+    Limit:
+      name: limit
+      in: query
+      required: false
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 100
+        default: 50
+    Cursor:
+      name: cursor
+      in: query
+      required: false
+      description: Непрозорий курсор з `next_cursor` попередньої сторінки
+      schema:
+        type: string
+        maxLength: 512
+    EventId:
+      name: event_id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    EventTypeId:
+      name: event_type_id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    EndpointId:
+      name: endpoint_id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    SubscriptionId:
+      name: subscription_id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    TaskId:
+      name: task_id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    KeyId:
+      name: key_id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    EnvironmentId:
+      name: environment_id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+
+  headers:
+    Location:
+      description: URI створеного ресурсу
+      schema:
+        type: string
+        format: uri-reference
+    ETag:
+      description: Версія ресурсу (поле `version`)
+      schema:
+        type: string
+    RetryAfter:
+      description: Ціле число секунд ≥ 1
+      schema:
+        type: integer
+        minimum: 1
+
+  responses:
+    BadRequest:
+      description: Синтаксично некоректний JSON, параметр або заголовок
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    Unauthorized:
+      description: Відсутні або недійсні облікові дані
+      headers:
+        WWW-Authenticate:
+          schema:
+            type: string
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    Forbidden:
+      description: Недостатня область дії ключа або роль
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    NotFound:
+      description: Ресурс не існує або належить іншому середовищу клієнта (SRS-NFR-SEC-11)
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    Conflict:
+      description: Конфлікт стану (дублікат, паралельне створення, недопустимий перехід стану, перехідний період ротації)
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    IdempotencyInProgress:
+      description: |
+        Запит з цим `Idempotency-Key` ще обробляється (SRS-FUN-01.5):
+        `state = 'processing' AND locked_until > now`. Прострочений `processing`
+        (перший запит завершився 503) перехоплюється повторним запитом.
+      headers:
+        Retry-After:
+          $ref: '#/components/headers/RetryAfter'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    PreconditionFailed:
+      description: '`If-Match` не відповідає поточній версії'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    PreconditionRequired:
+      description: Заголовок `If-Match` відсутній
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    PayloadTooLarge:
+      description: Тіло > 256 КБ (SRS-FUN-01.1)
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    UnsupportedMediaType:
+      description: Непідтримуваний `Content-Type`
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    UnprocessableContent:
+      description: |
+        Порушення JSON Schema (SRS-FUN-01.2), незареєстрований або архівований тип (01.3),
+        той самий `Idempotency-Key` з іншим тілом (01.5), заблокована SSRF-фільтром адреса,
+        перевищення кількісного ліміту (SRS-NFR-SEC-18)
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ValidationProblem'
+    TooManyRequests:
+      description: Перевищено квоту прийому (SRS-FUN-05.1) або частоту API керування (SRS-NFR-SEC-18)
+      headers:
+        Retry-After:
+          $ref: '#/components/headers/RetryAfter'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    ServiceUnavailable:
+      description: СУБД недоступна; транзакцію не зафіксовано (SRS-FUN-01.6, SRS-NFR-REL-11)
+      headers:
+        Retry-After:
+          $ref: '#/components/headers/RetryAfter'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    InternalError:
+      description: Непередбачена помилка сервера
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+
+  schemas:
+    Problem:
+      type: object
+      description: Problem Details (RFC 9457)
+      required: [type, title, status]
+      properties:
+        type:
+          type: string
+          format: uri
+          examples: ['https://docs.webhooks.example.test/problems/rate-limited']
+        title:
+          type: string
+          maxLength: 200
+        status:
+          type: integer
+          minimum: 400
+          maximum: 599
+        detail:
+          type: string
+          maxLength: 2000
+        instance:
+          type: string
+          format: uri-reference
+        trace_id:
+          type: string
+          pattern: '^[0-9a-f]{32}$'
+    ValidationProblem:
+      allOf:
+        - $ref: '#/components/schemas/Problem'
+        - type: object
+          properties:
+            errors:
+              type: array
+              maxItems: 100
+              items:
+                type: object
+                required: [pointer, detail]
+                properties:
+                  pointer:
+                    type: string
+                    description: JSON Pointer на поле запиту (RFC 6901)
+                  detail:
+                    type: string
+                    maxLength: 500
+
+    Uuid:
+      type: string
+      format: uuid
+    Timestamp:
+      type: string
+      format: date-time
+      description: RFC 3339, UTC, точність до мілісекунд
+    Traceparent:
+      type: string
+      pattern: '^[0-9a-f]{2}-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$'
+    PageInfo:
+      type: object
+      required: [next_cursor]
+      properties:
+        next_cursor:
+          type: [string, 'null']
+          description: NULL — остання сторінка
+
+    EventTypeName:
+      type: string
+      pattern: '^[a-z0-9_.]{1,128}$'
+      examples: [order.created]
+    EventCreate:
+      type: object
+      additionalProperties: false
+      required: [type, data]
+      properties:
+        type:
+          $ref: '#/components/schemas/EventTypeName'
+        schema_version:
+          type: integer
+          minimum: 1
+          description: Версія JSON Schema; за відсутності — остання версія з `deprecated_at IS NULL`
+        data:
+          type: object
+          description: Корисне навантаження; валідується JSON Schema зареєстрованої версії типу
+    EventAccepted:
+      type: object
+      required: [event_id, created_at]
+      properties:
+        event_id:
+          $ref: '#/components/schemas/Uuid'
+        created_at:
+          $ref: '#/components/schemas/Timestamp'
+    ErasureAccepted:
+      type: object
+      required: [event_id, erase_before]
+      properties:
+        event_id:
+          $ref: '#/components/schemas/Uuid'
+        erase_before:
+          $ref: '#/components/schemas/Timestamp'
+
+    EventTypeCreate:
+      type: object
+      additionalProperties: false
+      required: [name, json_schema]
+      properties:
+        name:
+          $ref: '#/components/schemas/EventTypeName'
+        json_schema:
+          type: object
+          description: JSON Schema draft 2020-12 для поля `data`
+    EventTypeVersionCreate:
+      type: object
+      additionalProperties: false
+      required: [json_schema]
+      properties:
+        json_schema:
+          type: object
+    EventType:
+      type: object
+      required: [id, name, latest_schema_version, created_at]
+      properties:
+        id:
+          $ref: '#/components/schemas/Uuid'
+        name:
+          $ref: '#/components/schemas/EventTypeName'
+        latest_schema_version:
+          type: integer
+          minimum: 1
+        archived_at:
+          type: [string, 'null']
+          format: date-time
+        created_at:
+          $ref: '#/components/schemas/Timestamp'
+    EventTypeVersion:
+      type: object
+      required: [event_type_id, schema_version, created_at]
+      properties:
+        event_type_id:
+          $ref: '#/components/schemas/Uuid'
+        schema_version:
+          type: integer
+          minimum: 1
+        created_at:
+          $ref: '#/components/schemas/Timestamp'
+    EventTypePage:
+      allOf:
+        - $ref: '#/components/schemas/PageInfo'
+        - type: object
+          required: [items]
+          properties:
+            items:
+              type: array
+              items:
+                $ref: '#/components/schemas/EventType'
+
+    EndpointStatus:
+      type: string
+      enum: [active, disabled]
+    DisableReason:
+      type: string
+      enum: [http_410, no_success_72h, manual]
+    EndpointCreate:
+      type: object
+      additionalProperties: false
+      required: [url]
+      properties:
+        url:
+          type: string
+          format: uri
+          maxLength: 2048
+          description: У профілі `prod` дозволено лише `https` (інакше 422, SRS-NFR-SEC-02)
+        timeout_s:
+          type: integer
+          minimum: 1
+          maximum: 30
+          default: 15
+        max_concurrency:
+          type: integer
+          minimum: 1
+          maximum: 100
+          default: 10
+        rate_limit_per_s:
+          type: [integer, 'null']
+          minimum: 1
+          default: null
+        ordered:
+          type: boolean
+          default: false
+    EndpointUpdate:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        url:
+          type: string
+          format: uri
+          maxLength: 2048
+          description: У профілі `prod` дозволено лише `https` (інакше 422, SRS-NFR-SEC-02)
+        timeout_s:
+          type: integer
+          minimum: 1
+          maximum: 30
+        max_concurrency:
+          type: integer
+          minimum: 1
+          maximum: 100
+        rate_limit_per_s:
+          type: [integer, 'null']
+          minimum: 1
+        status:
+          $ref: '#/components/schemas/EndpointStatus'
+    Endpoint:
+      type: object
+      required: [id, url, timeout_s, max_concurrency, rate_limit_per_s, ordered, status, version, created_at, updated_at]
+      properties:
+        id:
+          $ref: '#/components/schemas/Uuid'
+        url:
+          type: string
+          format: uri
+        timeout_s:
+          type: integer
+        max_concurrency:
+          type: integer
+        rate_limit_per_s:
+          type: [integer, 'null']
+        ordered:
+          type: boolean
+        status:
+          $ref: '#/components/schemas/EndpointStatus'
+        disabled_reason:
+          oneOf:
+            - $ref: '#/components/schemas/DisableReason'
+            - type: 'null'
+        disabled_at:
+          type: [string, 'null']
+          format: date-time
+        version:
+          type: integer
+          minimum: 1
+        created_at:
+          $ref: '#/components/schemas/Timestamp'
+        updated_at:
+          $ref: '#/components/schemas/Timestamp'
+    SigningSecret:
+      type: string
+      pattern: '^whsec_[A-Za-z0-9+/=]{32,88}$'
+      description: Секрет підпису Standard Webhooks; показується один раз
+    EndpointCreated:
+      allOf:
+        - $ref: '#/components/schemas/Endpoint'
+        - type: object
+          required: [signing_secret]
+          properties:
+            signing_secret:
+              $ref: '#/components/schemas/SigningSecret'
+    SecretRotationRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        transition_hours:
+          type: integer
+          minimum: 1
+          maximum: 168
+          default: 24
+    SecretRotated:
+      type: object
+      required: [signing_secret, valid_from, previous_valid_until]
+      properties:
+        signing_secret:
+          $ref: '#/components/schemas/SigningSecret'
+        valid_from:
+          $ref: '#/components/schemas/Timestamp'
+        previous_valid_until:
+          $ref: '#/components/schemas/Timestamp'
+    EndpointPage:
+      allOf:
+        - $ref: '#/components/schemas/PageInfo'
+        - type: object
+          required: [items]
+          properties:
+            items:
+              type: array
+              items:
+                $ref: '#/components/schemas/Endpoint'
+
+    SubscriptionFilter:
+      type: [object, 'null']
+      maxProperties: 64
+      description: Декларативний предикат FilterEvaluator (JSON Pointer, порівняння, in, exists, and/or/not); ≤ 4 КБ, глибина ≤ 8
+    SubscriptionCreate:
+      type: object
+      additionalProperties: false
+      required: [endpoint_id, event_type]
+      properties:
+        endpoint_id:
+          $ref: '#/components/schemas/Uuid'
+        event_type:
+          $ref: '#/components/schemas/EventTypeName'
+        filter:
+          $ref: '#/components/schemas/SubscriptionFilter'
+        enabled:
+          type: boolean
+          default: true
+    SubscriptionUpdate:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        filter:
+          $ref: '#/components/schemas/SubscriptionFilter'
+        enabled:
+          type: boolean
+    Subscription:
+      type: object
+      required: [id, endpoint_id, event_type, filter, enabled, version, created_at, updated_at]
+      properties:
+        id:
+          $ref: '#/components/schemas/Uuid'
+        endpoint_id:
+          $ref: '#/components/schemas/Uuid'
+        event_type:
+          $ref: '#/components/schemas/EventTypeName'
+        filter:
+          $ref: '#/components/schemas/SubscriptionFilter'
+        enabled:
+          type: boolean
+        version:
+          type: integer
+          minimum: 1
+        created_at:
+          $ref: '#/components/schemas/Timestamp'
+        updated_at:
+          $ref: '#/components/schemas/Timestamp'
+    SubscriptionPage:
+      allOf:
+        - $ref: '#/components/schemas/PageInfo'
+        - type: object
+          required: [items]
+          properties:
+            items:
+              type: array
+              items:
+                $ref: '#/components/schemas/Subscription'
+
+    AttemptOutcome:
+      type: string
+      enum: [success, transient, permanent]
+    ErrorClass:
+      type: string
+      description: Клас мережевої помилки; null, якщо отримано HTTP-код
+      enum: [timeout, connect, tls, dns, ssrf_blocked, response_too_large]
+    Attempt:
+      type: object
+      description: Запис спроби (SRS-FUN-07.1); поля — з delivery_attempts і delivery_tasks
+      required: [task_id, event_id, endpoint_id, attempt, run, started_at, duration_ms, outcome, status_code, error_class]
+      properties:
+        task_id:
+          $ref: '#/components/schemas/Uuid'
+        event_id:
+          $ref: '#/components/schemas/Uuid'
+        endpoint_id:
+          $ref: '#/components/schemas/Uuid'
+        attempt:
+          type: integer
+          minimum: 1
+        run:
+          type: integer
+          minimum: 0
+        started_at:
+          $ref: '#/components/schemas/Timestamp'
+        duration_ms:
+          type: integer
+          minimum: 0
+          maximum: 60000
+        outcome:
+          $ref: '#/components/schemas/AttemptOutcome'
+        status_code:
+          type: [integer, 'null']
+          minimum: 100
+          maximum: 599
+        error_class:
+          oneOf:
+            - $ref: '#/components/schemas/ErrorClass'
+            - type: 'null'
+        response_excerpt:
+          type: [string, 'null']
+          contentEncoding: base64
+          maxLength: 1368
+          description: Перші 1 КБ тіла відповіді в base64
+    AttemptPage:
+      allOf:
+        - $ref: '#/components/schemas/PageInfo'
+        - type: object
+          required: [items]
+          properties:
+            items:
+              type: array
+              items:
+                $ref: '#/components/schemas/Attempt'
+
+    DlqReason:
+      type: string
+      enum: [max_attempts, permanent_failure, endpoint_disabled]
+    DlqTask:
+      type: object
+      required: [task_id, event_id, endpoint_id, event_type, dlq_reason, dlq_at, attempt, run]
+      properties:
+        task_id:
+          $ref: '#/components/schemas/Uuid'
+        event_id:
+          $ref: '#/components/schemas/Uuid'
+        endpoint_id:
+          $ref: '#/components/schemas/Uuid'
+        event_type:
+          $ref: '#/components/schemas/EventTypeName'
+        dlq_reason:
+          $ref: '#/components/schemas/DlqReason'
+        dlq_at:
+          $ref: '#/components/schemas/Timestamp'
+        attempt:
+          type: integer
+          minimum: 0
+          description: 0 — жодної HTTP-спроби (endpoint вимкнено, подію стерто, секрет відсутній)
+        run:
+          type: integer
+          minimum: 0
+        last_status_code:
+          type: [integer, 'null']
+          minimum: 100
+          maximum: 599
+        last_error_class:
+          oneOf:
+            - $ref: '#/components/schemas/ErrorClass'
+            - type: 'null'
+    DlqTaskPage:
+      allOf:
+        - $ref: '#/components/schemas/PageInfo'
+        - type: object
+          required: [items]
+          properties:
+            items:
+              type: array
+              items:
+                $ref: '#/components/schemas/DlqTask'
+    ReplayAccepted:
+      type: object
+      required: [task_id, state, run, next_attempt_at]
+      properties:
+        task_id:
+          $ref: '#/components/schemas/Uuid'
+        state:
+          type: string
+          const: scheduled
+        run:
+          type: integer
+          minimum: 1
+        next_attempt_at:
+          $ref: '#/components/schemas/Timestamp'
+
+    ApiKeyScope:
+      type: string
+      description: Області дії в відповіді; `platform:admin` має лише ключ з environment_id = NULL
+      enum: ['events:write', 'platform:admin']
+    TenantApiKeyScope:
+      type: string
+      description: Області, які env_admin може видати ключу свого середовища
+      enum: ['events:write']
+    ApiKeyCreate:
+      type: object
+      additionalProperties: false
+      required: [name, scopes]
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 100
+        scopes:
+          type: array
+          minItems: 1
+          uniqueItems: true
+          items:
+            $ref: '#/components/schemas/TenantApiKeyScope'
+        expires_at:
+          type: [string, 'null']
+          format: date-time
+    ApiKey:
+      type: object
+      required: [id, name, key_prefix, scopes, created_at]
+      properties:
+        id:
+          $ref: '#/components/schemas/Uuid'
+        name:
+          type: string
+        key_prefix:
+          type: string
+          pattern: '^whk_[A-Za-z0-9]{4}$'
+        scopes:
+          type: array
+          items:
+            $ref: '#/components/schemas/ApiKeyScope'
+        expires_at:
+          type: [string, 'null']
+          format: date-time
+        revoked_at:
+          type: [string, 'null']
+          format: date-time
+        last_used_at:
+          type: [string, 'null']
+          format: date-time
+        created_at:
+          $ref: '#/components/schemas/Timestamp'
+    ApiKeyCreated:
+      allOf:
+        - $ref: '#/components/schemas/ApiKey'
+        - type: object
+          required: [key]
+          properties:
+            key:
+              type: string
+              pattern: '^whk_[A-Za-z0-9]{32}$'
+              description: Значення ключа; показується один раз
+    ApiKeyPage:
+      allOf:
+        - $ref: '#/components/schemas/PageInfo'
+        - type: object
+          required: [items]
+          properties:
+            items:
+              type: array
+              items:
+                $ref: '#/components/schemas/ApiKey'
+
+    EnvironmentStatus:
+      type: string
+      enum: [active, suspended, deleting]
+    EnvironmentCreate:
+      type: object
+      additionalProperties: false
+      required: [slug, name]
+      properties:
+        slug:
+          type: string
+          pattern: '^[a-z0-9-]{3,63}$'
+        name:
+          type: string
+          minLength: 1
+          maxLength: 200
+        ingest_rate_per_s:
+          type: integer
+          minimum: 1
+          default: 100
+        ingest_burst:
+          type: integer
+          minimum: 1
+          default: 200
+        drr_weight:
+          type: integer
+          minimum: 1
+          maximum: 1000
+          default: 1
+        max_endpoints:
+          type: integer
+          minimum: 1
+          maximum: 100
+          default: 100
+        max_subscriptions:
+          type: integer
+          minimum: 1
+          maximum: 1000
+          default: 1000
+    EnvironmentUpdate:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 200
+        status:
+          type: string
+          enum: [active, suspended]
+        ingest_rate_per_s:
+          type: integer
+          minimum: 1
+        ingest_burst:
+          type: integer
+          minimum: 1
+        drr_weight:
+          type: integer
+          minimum: 1
+          maximum: 1000
+        max_endpoints:
+          type: integer
+          minimum: 1
+          maximum: 100
+        max_subscriptions:
+          type: integer
+          minimum: 1
+          maximum: 1000
+    Environment:
+      type: object
+      required: [id, slug, name, status, ingest_rate_per_s, ingest_burst, drr_weight, max_endpoints, max_subscriptions, version, created_at, updated_at]
+      properties:
+        id:
+          $ref: '#/components/schemas/Uuid'
+        slug:
+          type: string
+        name:
+          type: string
+        status:
+          $ref: '#/components/schemas/EnvironmentStatus'
+        ingest_rate_per_s:
+          type: integer
+        ingest_burst:
+          type: integer
+        drr_weight:
+          type: integer
+        max_endpoints:
+          type: integer
+        max_subscriptions:
+          type: integer
+        version:
+          type: integer
+          minimum: 1
+        created_at:
+          $ref: '#/components/schemas/Timestamp'
+        updated_at:
+          $ref: '#/components/schemas/Timestamp'
