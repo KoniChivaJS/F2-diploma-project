@@ -21,8 +21,10 @@ info:
 servers:
   - url: https://api.webhooks.example.test
     description: Вхідний контролер стенда (TLS 1.3)
-  - url: http://localhost:3000
-    description: Локальний доступ оператора через kubectl port-forward
+  - url: http://localhost:8081
+    description: |
+      Службовий порт адміністрування (лише `/v1/environments`): kubectl port-forward,
+      тунель шифрується TLS з'єднання з kube-apiserver; через вхідний контролер недоступний
 tags:
   - name: Events
     description: Прийом і стирання подій (контекст Ingestion)
@@ -106,6 +108,11 @@ paths:
       description: |
         Позначає подію для стирання: payload вилучається з СУБД і DLQ ≤ 30 діб;
         у брокері та резервних копіях — закінченням строку зберігання (SRS-NFR-SEC-09).
+        Ініціює лише адміністратор середовища через портал (SRS-NFR-SEC-19).
+      security:
+        - PortalJwt: [env_admin]
+      parameters:
+        - $ref: '#/components/parameters/EnvironmentHeader'
       responses:
         '202':
           description: Стирання заплановано
@@ -113,6 +120,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErasureAccepted'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -132,6 +141,7 @@ paths:
       security:
         - PortalJwt: [env_admin, env_viewer]
       parameters:
+        - $ref: '#/components/parameters/EnvironmentHeader'
         - $ref: '#/components/parameters/Limit'
         - $ref: '#/components/parameters/Cursor'
         - name: include_archived
@@ -153,6 +163,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
         '429':
           $ref: '#/components/responses/TooManyRequests'
         default:
@@ -161,6 +173,10 @@ paths:
       tags: [EventTypes]
       operationId: createEventType
       summary: Зареєструвати тип події з першою версією схеми
+      security:
+        - PortalJwt: [env_admin]
+      parameters:
+        - $ref: '#/components/parameters/EnvironmentHeader'
       requestBody:
         required: true
         content:
@@ -183,6 +199,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
         '422':
@@ -199,6 +217,10 @@ paths:
       tags: [EventTypes]
       operationId: createEventTypeVersion
       summary: Додати нову версію JSON Schema (несумісна зміна — SRS-FUN-11)
+      security:
+        - PortalJwt: [env_admin]
+      parameters:
+        - $ref: '#/components/parameters/EnvironmentHeader'
       requestBody:
         required: true
         content:
@@ -237,9 +259,15 @@ paths:
       operationId: archiveEventType
       summary: Архівувати тип події
       description: Нові події архівованого типу відхиляються 422 (SRS-FUN-01.3).
+      security:
+        - PortalJwt: [env_admin]
+      parameters:
+        - $ref: '#/components/parameters/EnvironmentHeader'
       responses:
         '204':
           description: Тип архівовано
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -259,6 +287,7 @@ paths:
       security:
         - PortalJwt: [env_admin, env_viewer]
       parameters:
+        - $ref: '#/components/parameters/EnvironmentHeader'
         - $ref: '#/components/parameters/Limit'
         - $ref: '#/components/parameters/Cursor'
         - name: status
@@ -279,6 +308,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
         '429':
           $ref: '#/components/responses/TooManyRequests'
         default:
@@ -291,6 +322,10 @@ paths:
         URL перевіряється SSRF-фільтром (SRS-FUN-04.5, SRS-NFR-SEC-05).
         Секрет підпису генерує сервер і повертає один раз (SRS-NFR-SEC-03).
         Ліміт — 100 endpoint-ів на середовище (SRS-NFR-SEC-18).
+      security:
+        - PortalJwt: [env_admin]
+      parameters:
+        - $ref: '#/components/parameters/EnvironmentHeader'
       requestBody:
         required: true
         content:
@@ -305,6 +340,8 @@ paths:
               $ref: '#/components/headers/Location'
             ETag:
               $ref: '#/components/headers/ETag'
+            Cache-Control:
+              $ref: '#/components/headers/CacheControlNoStore'
           content:
             application/json:
               schema:
@@ -315,10 +352,14 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
         '422':
           $ref: '#/components/responses/UnprocessableContent'
         '429':
           $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
         default:
           $ref: '#/components/responses/InternalError'
 
@@ -331,6 +372,8 @@ paths:
       summary: Отримати endpoint
       security:
         - PortalJwt: [env_admin, env_viewer]
+      parameters:
+        - $ref: '#/components/parameters/EnvironmentHeader'
       responses:
         '200':
           description: Endpoint
@@ -341,6 +384,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Endpoint'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -362,7 +407,10 @@ paths:
         `status: active` повторно вмикає endpoint: `disabled_reason`, `disabled_at` і
         ознака надісланого сповіщення обнуляються, вікно 72 год (SRS-FUN-06.3) відраховується від моменту ввімкнення.
         `ordered` після створення не змінюється.
+      security:
+        - PortalJwt: [env_admin]
       parameters:
+        - $ref: '#/components/parameters/EnvironmentHeader'
         - $ref: '#/components/parameters/IfMatch'
       requestBody:
         required: true
@@ -405,9 +453,15 @@ paths:
       operationId: deleteEndpoint
       summary: Вилучити endpoint (м'яке вилучення)
       description: Незавершені завдання endpoint-а асинхронно переходять у DLQ з причиною `endpoint_disabled`.
+      security:
+        - PortalJwt: [env_admin]
+      parameters:
+        - $ref: '#/components/parameters/EnvironmentHeader'
       responses:
         '204':
           description: Endpoint вилучено
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -430,6 +484,10 @@ paths:
         Створює новий секрет; старий діє ще `transition_hours` годин, протягом
         яких запити мають два підписи (SRS-FUN-06.2). 409 — попередній перехідний
         період ще триває (одночасно активні не більше двох секретів).
+      security:
+        - PortalJwt: [env_admin]
+      parameters:
+        - $ref: '#/components/parameters/EnvironmentHeader'
       requestBody:
         required: false
         content:
@@ -439,6 +497,9 @@ paths:
       responses:
         '201':
           description: Новий секрет (показується один раз)
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/CacheControlNoStore'
           content:
             application/json:
               schema:
@@ -455,6 +516,8 @@ paths:
           $ref: '#/components/responses/Conflict'
         '429':
           $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
         default:
           $ref: '#/components/responses/InternalError'
 
@@ -469,6 +532,7 @@ paths:
       security:
         - PortalJwt: [env_admin, env_viewer]
       parameters:
+        - $ref: '#/components/parameters/EnvironmentHeader'
         - name: from
           in: query
           required: false
@@ -516,6 +580,7 @@ paths:
       security:
         - PortalJwt: [env_admin, env_viewer]
       parameters:
+        - $ref: '#/components/parameters/EnvironmentHeader'
         - name: endpoint_id
           in: query
           required: false
@@ -537,6 +602,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
         '429':
           $ref: '#/components/responses/TooManyRequests'
         default:
@@ -548,6 +615,10 @@ paths:
       description: |
         Ліміт — 1 000 підписок на середовище (SRS-NFR-SEC-18).
         409 — невилучена (увімкнена чи вимкнена) підписка цього endpoint-а на цей тип уже існує.
+      security:
+        - PortalJwt: [env_admin]
+      parameters:
+        - $ref: '#/components/parameters/EnvironmentHeader'
       requestBody:
         required: true
         content:
@@ -572,6 +643,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
         '422':
@@ -588,7 +661,10 @@ paths:
       tags: [Subscriptions]
       operationId: updateSubscription
       summary: Змінити фільтр або ввімкнення підписки
+      security:
+        - PortalJwt: [env_admin]
       parameters:
+        - $ref: '#/components/parameters/EnvironmentHeader'
         - $ref: '#/components/parameters/IfMatch'
       requestBody:
         required: true
@@ -630,9 +706,15 @@ paths:
       tags: [Subscriptions]
       operationId: deleteSubscription
       summary: Вилучити підписку
+      security:
+        - PortalJwt: [env_admin]
+      parameters:
+        - $ref: '#/components/parameters/EnvironmentHeader'
       responses:
         '204':
           description: Підписку вилучено
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -652,6 +734,7 @@ paths:
       security:
         - PortalJwt: [env_admin, env_viewer]
       parameters:
+        - $ref: '#/components/parameters/EnvironmentHeader'
         - name: endpoint_id
           in: query
           required: false
@@ -678,6 +761,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
         '429':
           $ref: '#/components/responses/TooManyRequests'
         default:
@@ -696,6 +781,10 @@ paths:
         `run_attempt` скидається. Для упорядкованого endpoint-а завдання отримує
         новий `ordering_seq`. 409 — завдання не в DLQ, endpoint вимкнено або вилучено,
         подію стерто. Доставка асинхронна.
+      security:
+        - PortalJwt: [env_admin]
+      parameters:
+        - $ref: '#/components/parameters/EnvironmentHeader'
       responses:
         '202':
           description: Завдання повернуто до розкладу
@@ -703,6 +792,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ReplayAccepted'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -723,7 +814,10 @@ paths:
       tags: [ApiKeys]
       operationId: listApiKeys
       summary: Перелік API-ключів середовища (без значень)
+      security:
+        - PortalJwt: [env_admin]
       parameters:
+        - $ref: '#/components/parameters/EnvironmentHeader'
         - $ref: '#/components/parameters/Limit'
         - $ref: '#/components/parameters/Cursor'
       responses:
@@ -739,6 +833,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
         '429':
           $ref: '#/components/responses/TooManyRequests'
         default:
@@ -748,6 +844,10 @@ paths:
       operationId: createApiKey
       summary: Створити API-ключ
       description: Значення ключа (≥ 128 біт ентропії) повертається один раз; зберігається лише SHA-256 (SRS-NFR-SEC-01).
+      security:
+        - PortalJwt: [env_admin]
+      parameters:
+        - $ref: '#/components/parameters/EnvironmentHeader'
       requestBody:
         required: true
         content:
@@ -760,6 +860,8 @@ paths:
           headers:
             Location:
               $ref: '#/components/headers/Location'
+            Cache-Control:
+              $ref: '#/components/headers/CacheControlNoStore'
           content:
             application/json:
               schema:
@@ -770,6 +872,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
         '422':
           $ref: '#/components/responses/UnprocessableContent'
         '429':
@@ -785,9 +889,15 @@ paths:
       operationId: revokeApiKey
       summary: Відкликати API-ключ
       description: Відкликаний ключ відхиляється ≤ 30 с після відкликання (SRS-FUN-09).
+      security:
+        - PortalJwt: [env_admin]
+      parameters:
+        - $ref: '#/components/parameters/EnvironmentHeader'
       responses:
         '204':
           description: Ключ відкликано
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -805,8 +915,8 @@ paths:
       operationId: createEnvironment
       summary: Створити середовище клієнта
       servers:
-        - url: http://localhost:3000
-          description: Лише через kubectl port-forward
+        - url: http://localhost:8081
+          description: Службовий порт адміністрування через kubectl port-forward
       security:
         - ApiKey: ['platform:admin']
       requestBody:
@@ -848,8 +958,8 @@ paths:
       operationId: getEnvironment
       summary: Отримати середовище клієнта (ETag для If-Match)
       servers:
-        - url: http://localhost:3000
-          description: Лише через kubectl port-forward
+        - url: http://localhost:8081
+          description: Службовий порт адміністрування через kubectl port-forward
       security:
         - ApiKey: ['platform:admin']
       responses:
@@ -880,8 +990,8 @@ paths:
         даних виконує фонове завдання (розділ 2.4.4). Операція асинхронна;
         повторний виклик для середовища в стані `deleting` повертає 202 без змін.
       servers:
-        - url: http://localhost:3000
-          description: Лише через kubectl port-forward
+        - url: http://localhost:8081
+          description: Службовий порт адміністрування через kubectl port-forward
       security:
         - ApiKey: ['platform:admin']
       parameters:
@@ -907,8 +1017,8 @@ paths:
       summary: Змінити квоти, вагу DRR або статус середовища
       description: Для середовища в стані `deleting` зміна неможлива — 409.
       servers:
-        - url: http://localhost:3000
-          description: Лише через kubectl port-forward
+        - url: http://localhost:8081
+          description: Службовий порт адміністрування через kubectl port-forward
       security:
         - ApiKey: ['platform:admin']
       parameters:
@@ -1039,9 +1149,12 @@ components:
       bearerFormat: whk_<base62, 32 символи>
       description: |
         API-ключ середовища клієнта у заголовку `Authorization: Bearer whk_…`.
-        Області дії: `events:write` — ключ середовища клієнта; `platform:admin` —
-        лише ключ оператора платформи (environment_id = NULL), створюється поза API.
-        Операції керування доступні лише через `PortalJwt`.
+        Області дії: `events:write` — ключ середовища клієнта (префікс `whk_`);
+        `platform:admin` — лише ключ оператора платформи (environment_id = NULL,
+        префікс `whko_`), створюється поза API і приймається лише службовим портом
+        адміністрування 8081, який не публікується через вхідний контролер.
+        Операції керування endpoint-ами, підписками, типами подій, DLQ і ключами
+        доступні лише через `PortalJwt`.
     PortalJwt:
       type: http
       scheme: bearer
@@ -1055,6 +1168,19 @@ components:
         без членства — 404.
 
   parameters:
+    EnvironmentHeader:
+      name: X-Environment-Id
+      in: header
+      required: true
+      description: |
+        Середовище клієнта, у межах якого діє користувач порталу. BFF встановлює
+        значення із серверного сеансу (вибір середовища в інтерфейсі), а не з параметрів
+        браузера. API перевіряє членство `auth_membership(iss, sub, environment_id)` до
+        встановлення контексту RLS; без членства — 404, як для неіснуючого ресурсу.
+        Відсутній або некоректний заголовок — 400.
+      schema:
+        type: string
+        format: uuid
     IdempotencyKey:
       name: Idempotency-Key
       in: header
@@ -1153,6 +1279,11 @@ components:
       description: Версія ресурсу (поле `version`)
       schema:
         type: string
+    CacheControlNoStore:
+      description: Відповідь містить одноразовий секрет і не кешується проміжними вузлами
+      schema:
+        type: string
+        const: no-store
     RetryAfter:
       description: Ціле число секунд ≥ 1
       schema:
@@ -1371,7 +1502,12 @@ components:
           $ref: '#/components/schemas/EventTypeName'
         json_schema:
           type: object
-          description: JSON Schema draft 2020-12 для поля `data`
+          description: |
+            JSON Schema draft 2020-12 для поля `data`. Обмеження (інакше 422): розмір
+            ≤ 64 КБ, глибина вкладеності ≤ 32; `$ref` лише на внутрішні фрагменти (`#/…`),
+            зовнішні URI заборонені; `pattern` і `patternProperties` компілюються
+            рушієм RE2 (лінійний час); заборонено `$dynamicRef` і `format` поза
+            переліком `date-time`, `email`, `uri`, `uuid`.
     EventTypeVersionCreate:
       type: object
       additionalProperties: false
@@ -1379,6 +1515,12 @@ components:
       properties:
         json_schema:
           type: object
+          description: |
+            JSON Schema draft 2020-12 для поля `data`. Обмеження (інакше 422): розмір
+            ≤ 64 КБ, глибина вкладеності ≤ 32; `$ref` лише на внутрішні фрагменти (`#/…`),
+            зовнішні URI заборонені; `pattern` і `patternProperties` компілюються
+            рушієм RE2 (лінійний час); заборонено `$dynamicRef` і `format` поза
+            переліком `date-time`, `email`, `uri`, `uuid`.
     EventType:
       type: object
       required: [id, name, latest_schema_version, created_at]
@@ -1432,7 +1574,12 @@ components:
           type: string
           format: uri
           maxLength: 2048
-          description: У профілі `prod` дозволено лише `https` (інакше 422, SRS-NFR-SEC-02)
+          description: |
+            У профілі `prod` дозволено лише `https` (інакше 422, SRS-NFR-SEC-02).
+            Облікові дані в userinfo (`https://user:pass@…`) заборонені — 422. Рядок
+            запиту вважається секретом отримувача: маскується в логах, атрибутах спанів
+            і у відповідях для ролі `env_viewer`. SSRF-фільтр застосовується під час
+            створення, зміни і перед кожним з'єднанням (SRS-FUN-04.5).
         timeout_s:
           type: integer
           minimum: 1
@@ -1459,7 +1606,12 @@ components:
           type: string
           format: uri
           maxLength: 2048
-          description: У профілі `prod` дозволено лише `https` (інакше 422, SRS-NFR-SEC-02)
+          description: |
+            У профілі `prod` дозволено лише `https` (інакше 422, SRS-NFR-SEC-02).
+            Облікові дані в userinfo (`https://user:pass@…`) заборонені — 422. Рядок
+            запиту вважається секретом отримувача: маскується в логах, атрибутах спанів
+            і у відповідях для ролі `env_viewer`. SSRF-фільтр застосовується під час
+            створення, зміни і перед кожним з'єднанням (SRS-FUN-04.5).
         timeout_s:
           type: integer
           minimum: 1

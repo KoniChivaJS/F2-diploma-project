@@ -75,7 +75,7 @@ flowchart TB
   subgraph platform["Платформа гарантованої доставки вебхуків [Software System]"]
     direction TB
     subgraph zEdge["Зона входу · NetworkPolicy"]
-      ingress["<b>Вхідний контролер</b><br/>[Kubernetes Ingress controller]<br/>TLS 1.3; маршрутизація за хостом; тіло ≤ 256 КБ"]
+      ingress["<b>Вхідний контролер</b><br/>[Kubernetes Ingress controller]<br/>TLS 1.3; хост прийому — лише POST /v1/events;<br/>хост порталу; тіло ≤ 256 КБ"]
       portal["<b>Портал адміністрування</b><br/>[TypeScript, Next.js, BFF]<br/>Токени в серверному сеансі"]
     end
     subgraph zApp["Прикладна зона · NetworkPolicy"]
@@ -105,20 +105,20 @@ flowchart TB
 
   producer -- "POST /v1/events<br/>[HTTPS, TLS 1.3, REST/JSON]" --> ingress
   envUser -- "Відкриває портал<br/>[HTTPS, TLS 1.3]" --> ingress
-  ingress -- "Ingest і керування<br/>[HTTP/1.1, Service ClusterIP]" --> api
+  ingress -- "Ingest (POST /v1/events)<br/>[HTTP/1.1, Service ClusterIP]" --> api
   ingress -- "Запити порталу<br/>[HTTP/1.1, Service ClusterIP]" --> portal
   portal -- "Обмінює код на токени<br/>[HTTPS, OIDC + PKCE]" --> idp
   portal -- "API керування<br/>[HTTP/1.1, REST/JSON, Bearer JWT]" --> api
-  operator -- "Середовища клієнтів, квоти<br/>[HTTPS, kubectl port-forward, API-ключ]" --> api
+  operator -- "Середовища клієнтів, квоти<br/>[kubectl port-forward → порт 8081, API-ключ]" --> api
   api -- "JWKS, кеш<br/>[HTTPS]" --> idp
   api -- "Подія + outbox; replay<br/>[SQL/TCP, TLS]" --> db
-  api -- "Token Bucket<br/>[RESP/TCP]" --> redis
+  api -- "Token Bucket<br/>[RESP, TLS, ACL]" --> redis
   api -- "Генерує DEK<br/>[HTTPS, Transit API]" --> kms
   relay -- "Пакет outbox<br/>[SQL/TCP, TLS]" --> db
-  relay -- "Публікує events<br/>[Kafka/TCP · AMQP]" --> broker
-  worker -- "events → tasks<br/>[Kafka/TCP · AMQP]" --> broker
+  relay -- "Публікує events<br/>[Kafka SASL_SSL · AMQPS]" --> broker
+  worker -- "events → tasks<br/>[Kafka SASL_SSL · AMQPS]" --> broker
   worker -- "Завдання, спроби, DLQ<br/>[SQL/TCP, TLS]" --> db
-  worker -- "Індекс розкладу<br/>[RESP/TCP]" --> redis
+  worker -- "Індекс розкладу<br/>[RESP, TLS, ACL]" --> redis
   worker -- "Розшифровує DEK<br/>[HTTPS, Transit API]" --> kms
   worker -- "Доставляє вебхук<br/>[HTTPS POST, TLS ≥ 1.2, Standard Webhooks]" --> receiver
   scheduler -- "Строк зберігання<br/>[SQL/TCP, TLS]" --> db
@@ -145,7 +145,7 @@ flowchart TB
 
 | Контейнер | Технологія | Відповідальність | Трасування SRS |
 |---|---|---|---|
-| Вхідний контролер | Kubernetes Ingress controller | Термінація TLS 1.3, маршрутизація за хостом (ingest, керування, портал), ліміт тіла 256 КБ | [SEC-02](./srs.md#srs-nfr-sec-02), [FUN-01.1](./srs.md#srs-fun-01-1) |
+| Вхідний контролер | Kubernetes Ingress controller | Термінація TLS 1.3; хост прийому пропускає лише `POST /v1/events`, хост порталу — лише BFF; API керування назовні не публікується; ліміт тіла 256 КБ | [SEC-02](./srs.md#srs-nfr-sec-02), [FUN-01.1](./srs.md#srs-fun-01-1) |
 | Портал адміністрування | TypeScript, Next.js (BFF) | Інтерфейс середовища клієнта; токени зберігаються в серверному сеансі; дії лише через API керування | [FUN-06.1](./srs.md#srs-fun-06-1), [SEC-12](./srs.md#srs-nfr-sec-12) |
 | API прийому та керування | TypeScript, NestJS | Контексти Ingestion і Tenancy: валідація JSON Schema, ідемпотентність, транзакція подія + outbox, Token Bucket, RBAC, API ключів, replay DLQ | [FUN-01](./srs.md#srs-fun-01), 05.1, 06, 09, 11, 12, [SEC-01](./srs.md#srs-nfr-sec-01), 11 |
 | Ретранслятор outbox | TypeScript, NestJS | Polling publisher; 2 репліки, активна одна за орендою лідера у Valkey (порядок публікації за ключем, алгоритм 2.6.1); вибірка `SELECT … FOR UPDATE SKIP LOCKED`; очищення outbox ≤ 24 год | [FUN-02.1](./srs.md#srs-fun-02-1)–02.2, [REL-12](./srs.md#srs-nfr-rel-12), [DC-03](./srs.md#srs-dc-03) |
@@ -164,14 +164,14 @@ flowchart TB
 | Зв'язок | Протокол | Призначення |
 |---|---|---|
 | Постачальник, користувач → вхідний контролер | HTTPS, TLS 1.3 | Прийом подій, доступ до порталу |
-| Вхідний контролер → API, портал | HTTP/1.1, Service ClusterIP | Проксіювання всередині кластера |
+| Вхідний контролер → API, портал | HTTP/1.1, Service ClusterIP | Проксіювання всередині кластера (прийнятий ризик, NetworkPolicy; 2.4.6) |
 | Портал → провайдер ідентичності | HTTPS, OIDC + PKCE | Обмін коду авторизації на токени |
 | Портал → API | HTTP/1.1, REST/JSON, Bearer JWT | Виклики API керування |
-| Оператор → API | HTTPS, `kubectl port-forward`, API-ключ | Керування середовищами клієнтів і квотами |
+| Оператор → API | `kubectl port-forward` до службового порту 8081, API-ключ `whko_…` | Керування середовищами клієнтів і квотами |
 | API → провайдер ідентичності | HTTPS | Отримання JWKS з кешуванням |
 | API, ретранслятор, воркер, планувальник, міграції → СУБД | SQL/TCP (протокол СУБД), TLS | Транзакції, вибірка outbox, стан завдань, DDL |
-| API, воркер → Redis | RESP/TCP 6379 | Token Bucket (`EVALSHA`), індекс розкладу |
-| Ретранслятор, воркер → брокер | Kafka protocol TCP 9092 / AMQP 0-9-1 TCP 5671 | Публікація і споживання `events`, `tasks` |
+| API, воркер → Redis | RESP over TLS 6379, окремі ACL-користувачі | Token Bucket (`EVALSHA`), індекс розкладу |
+| Ретранслятор, воркер → брокер | Kafka SASL_SSL (SCRAM-SHA-512) 9093 / AMQPS 5671; ACL на теми й черги | Публікація і споживання `events`, `tasks` |
 | API, воркер → провайдер ключів | HTTPS, Transit API, Kubernetes auth | API — лише генерація DEK; воркер — лише розшифрування |
 | Воркер → endpoint отримувача | HTTPS POST, TLS ≥ 1.2, Standard Webhooks | Доставка вебхука |
 | Планувальник → SMTP | SMTP + STARTTLS | Сповіщення адміністраторів |
@@ -278,7 +278,7 @@ flowchart LR
 
     subgraph domain["Доменний шар (без I/O)"]
       filter["<b>FilterEvaluator</b><br/>Декларативний предикат, ліміт глибини"]
-      admission["<b>AdmissionChain</b><br/>[Chain of Responsibility]<br/>OrderingGate → CircuitBreaker →<br/>EndpointRateLimiter → Bulkhead.tryAcquire"]
+      admission["<b>AdmissionChain</b><br/>[конвеєр допуску]<br/>OrderingGate → CircuitBreaker →<br/>Bulkhead → EndpointRateLimiter"]
       classifier["<b>ResponseClassifier</b><br/>Таблиця правил SRS-FUN-03.3"]
       retry["<b>RetryPolicy + DeadLetterPolicy</b><br/>[Strategy] full jitter, Retry-After, 8 спроб"]
       signer["<b>WebhookSigner</b><br/>HMAC-SHA256, кілька секретів"]
@@ -301,7 +301,7 @@ flowchart LR
   kms["<b>Провайдер ключів</b><br/>[OpenBao Transit]"]
   receiver["<b>Endpoint отримувача</b>"]
 
-  broker -- "events, tasks<br/>[Kafka/TCP · AMQP, TLS]" --> pub
+  broker -- "events, tasks<br/>[Kafka SASL_SSL · AMQPS]" --> pub
   pub -- "Callback споживача<br/>[Observer]" --> guard
   guard -- "Валідований конверт<br/>[виклик методу]" --> events
   guard -- "Валідований конверт<br/>[виклик методу]" --> tasks
@@ -338,7 +338,7 @@ flowchart LR
   prom -- "GET /metrics, /readyz<br/>[HTTP]" --> ops
 
   repo -- "[SQL/TCP, TLS]" --> db
-  idx -- "[RESP/TCP]" --> redis
+  idx -- "[RESP, TLS, ACL]" --> redis
   secrets -- "[HTTPS, Transit API]" --> kms
   transport -- "[HTTPS POST, TLS ≥ 1.2]" --> receiver
   telemetry -. "Interceptor / декоратори адаптерів" .-> deliver
@@ -375,7 +375,7 @@ flowchart LR
 | EndpointParking | Прикладний | Паркування endpoint-а у стані Open, за блокування порядку або вимкнення: завдання `parked` у СУБД, один запис `ep:{id}` в індексі, відновлення сторінками (P7) | [REL-02](./srs.md#srs-nfr-rel-02), [FUN-04.4](./srs.md#srs-fun-04-4) |
 | ShutdownCoordinator | Прикладний | SIGTERM: NotReady → `pause()` консюмерів → очікування спроб ≤ 40 с → commit / ack лише завершених → закриття з'єднань | [REL-07](./srs.md#srs-nfr-rel-07) |
 | FilterEvaluator | Доменний | Декларативна мова фільтра (JSON Pointer, порівняння, `in`, `exists`, `and`/`or`/`not`) без `eval` і регулярних виразів; обмеження глибини | [FUN-02.3](./srs.md#srs-fun-02-3), [SEC-18](./srs.md#srs-nfr-sec-18) |
-| AdmissionChain | Доменний | Chain of Responsibility: `OrderingGate` → `CircuitBreaker` → `EndpointRateLimiter` → `Bulkhead.tryAcquire`; відмова будь-якої ланки → відкладення без збільшення номера спроби | [FUN-02.5](./srs.md#srs-fun-02-5), [FUN-04.1](./srs.md#srs-fun-04-1)–04.4, [FUN-05.2](./srs.md#srs-fun-05-2) |
+| AdmissionChain | Доменний | Конвеєр допуску (чиста функція над знімком стану endpoint-а): `OrderingGate` → `CircuitBreaker` → `Bulkhead` → `EndpointRateLimiter`; списання токена і зайняття слота виконує прикладний сервіс після рішення `admit`; відмова будь-якої ланки → відкладення без збільшення номера спроби | [FUN-02.5](./srs.md#srs-fun-02-5), [FUN-04.1](./srs.md#srs-fun-04-1)–04.4, [FUN-05.2](./srs.md#srs-fun-05-2) |
 | ResponseClassifier | Доменний | Таблиця правил класифікації відповіді: успіх / тимчасова / постійна / постійна з вимкненням endpoint-а | [FUN-03.3](./srs.md#srs-fun-03-3) |
 | RetryPolicy + DeadLetterPolicy | Доменний | Strategy: full jitter з урахуванням `Retry-After`; DLQ після 8-ї спроби або постійної відмови | [FUN-03.4](./srs.md#srs-fun-03-4)–03.5 |
 | WebhookSigner | Доменний | HMAC-SHA256 за Standard Webhooks; кілька підписів у перехідний період ротації | [SEC-04](./srs.md#srs-nfr-sec-04), [FUN-06.2](./srs.md#srs-fun-06-2) |
@@ -393,7 +393,7 @@ flowchart LR
 - **Інтерфейси портів.** Кожна стрілка «[інтерфейс порту]» — виклик TypeScript-інтерфейсу; контрактні тести портів однакові для всіх адаптерів ([SRS-NFR-MNT-01](./srs.md#srs-nfr-mnt-01)).
 - **Чисті функції доменного шару.** `FilterEvaluator`, `AdmissionChain`, `ResponseClassifier`, `RetryPolicy`, `WebhookSigner` не імпортують інфраструктурних пакетів, що забезпечує покриття `src/domain/**` ≥ 80% модульними тестами (SRS-NFR-MNT-03).
 - **Observer.** Адаптер брокера викликає зареєстрований callback споживача; `SubscriptionCache` підписаний на канал інвалідації.
-- **Chain of Responsibility і Strategy.** Порядок допуску фіксований ланцюжком `AdmissionChain`; політика повторів замінна стратегією без зміни `DeliverTaskUseCase`.
+- **Конвеєр допуску.** Порядок перевірок фіксований у `AdmissionChain` (чиста функція, розділ 2.1.7); окремий патерн Strategy для політики повторів не вводиться — `RetryPolicy` має одну реалізацію з параметрами SRS 7.1.
 - **Спорідненість стану.** Стан Circuit Breaker, Bulkhead і DRR зберігається в пам'яті репліки; коректність забезпечує інваріант «завдання одного endpoint-а обробляє одна репліка» (ключ `endpoint_id`: партиція Kafka або consistent-hash черга RabbitMQ з single active consumer).
 
 ### 2.2.3. Безпека на рівні коду сервісу
@@ -875,9 +875,9 @@ RLS з `FORCE ROW LEVEL SECURITY` діє для ролі застосунку; �
 
 | Інтерфейс (C4 L2) | Споживач → постачальник | Автентифікація | Операції |
 |---|---|---|---|
-| Прийом подій | Система-постачальник → вхідний контролер → API прийому та керування | `ApiKey`, область `events:write` | `POST /v1/events`, `DELETE /v1/events/{event_id}` |
-| Керування середовищем клієнта | Портал (Next.js BFF) → API прийому та керування | `PortalJwt`, ролі `env_admin` / `env_viewer` | типи подій, endpoint-и, підписки, журнал спроб, DLQ, API-ключі |
-| Адміністрування платформи | Оператор (`kubectl port-forward`) → API прийому та керування | `ApiKey`, область `platform:admin` | `POST /v1/environments`, `GET`, `PATCH`, `DELETE /v1/environments/{environment_id}` |
+| Прийом подій | Система-постачальник → вхідний контролер → API прийому та керування | `ApiKey`, область `events:write` | `POST /v1/events` |
+| Керування середовищем клієнта | Портал (Next.js BFF) → API прийому та керування | `PortalJwt`, ролі `env_admin` / `env_viewer`, заголовок `X-Environment-Id` із серверного сеансу BFF | типи подій, endpoint-и, підписки, журнал спроб, DLQ, API-ключі, стирання payload `DELETE /v1/events/{event_id}` (лише `env_admin`) |
+| Адміністрування платформи | Оператор (`kubectl port-forward` до порту 8081) → API прийому та керування | `ApiKey` `whko_…`, область `platform:admin` | `POST /v1/environments`, `GET`, `PATCH`, `DELETE /v1/environments/{environment_id}` |
 | Доставка вебхука | Delivery Worker → endpoint отримувача | підпис Standard Webhooks | `webhooks.deliveredEvent` |
 
 Внутрішній обмін ретранслятор → брокер → Delivery Worker не є REST-інтерфейсом і описується схемою конверта повідомлення в коді порту `MessagePublisher`.
@@ -908,7 +908,7 @@ RLS з `FORCE ROW LEVEL SECURITY` діє для ролі застосунку; �
 
 | Схема | Тип | Застосування |
 |---|---|---|
-| `ApiKey` | HTTP Bearer, ключ `whk_…` (≥ 128 біт, у СУБД — SHA-256) | Прийом подій (`events:write`), оператор (`platform:admin`) |
+| `ApiKey` | HTTP Bearer, ключ `whk_…` або `whko_…` (оператор, лише порт 8081) (≥ 128 біт, у СУБД — SHA-256) | Прийом подій (`events:write`), оператор (`platform:admin`) |
 | `PortalJwt` | HTTP Bearer JWT (OIDC, RS256/ES256, ≤ 15 хв) | Портал; ролі в Security Requirement (`env_admin`, `env_viewer`) |
 | `security: []` | — | Лише `/healthz`, `/readyz` |
 
@@ -1191,7 +1191,7 @@ flowchart TD
 22. Перейти до кроку 4.
 23. Кінець.
 
-**Підалгоритм `AdmissionChain(Task)`** (Chain of Responsibility, p := Task.endpoint_id):
+**Підалгоритм `AdmissionChain(Task)`** (конвеєр допуску, p := Task.endpoint_id):
 
 1. Якщо Endpoint[p].ordered = TRUE AND Task.ordering_seq > MinOpenSeq[p], то повернути ('park', 'ordering_blocked').
 2. Якщо CbState[p] = 'open', то повернути ('park', 'circuit_open').
