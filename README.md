@@ -32,3 +32,5 @@ TypeScript · NestJS · Next.js · PostgreSQL · Redis · Apache Kafka · Docker
 - **Студент:** Куруляк Едуард Олександрович
 - **Науковий керівник:** Прохоров Георгій Валерійович
 - **Спеціальність:** F2
+
+**Зведений моноліт Розділів 1–2:** [Google Docs](https://docs.google.com/document/d/1E0FF0UXYNFKrujVwbgUHIKHuZLASmwHCq-FUy1ibl_M/edit?usp=sharing)
