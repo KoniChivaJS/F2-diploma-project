@@ -12,7 +12,7 @@
 ### 0.1. Шкала критичності
 
 | Позначка | Рівень | Критерій |
-|---|---|---|
+| --- | --- | --- |
 | К | Критично | ADR обґрунтовує або приховує механізм, за якого вимога Must не виконується, або механізм не визначено в обсязі, достатньому для перевірки вимоги Must |
 | В | Високо | Фактично хибне або неперевірюване твердження, що впливає на вибір альтернативи; не вказано наслідок, що впливає на вимогу Must, на бюджет ресурсів 5.0 або на безпеку |
 | С | Середньо | Неповнота щодо вимоги Should; відсутність кількісної оцінки; неповний опис наслідку |
@@ -26,7 +26,7 @@
 ### 0.3. Вихідні дані кількісних оцінок
 
 | Параметр | Значення | Джерело |
-|---|---|---|
+| --- | --- | --- |
 | Інтенсивність завдань доставки за ПН-1 | 500 подій/с × 1 підписка = 500 завдань/с | SRS 5.0 |
 | Частка повторів за ПН-1 | 0: заглушка відповідає 204 з затримкою 50 мс | SRS 5.0 |
 | Інтенсивність завдань до недоступного endpoint-а у сценарії SRS-NFR-REL-02 | 0,8 × 500 = 400 завдань/с | SRS-NFR-REL-02 |
@@ -61,7 +61,7 @@
 - **Виправлення:** додати розділ «Рушійні чинники рішення» перед розділом Alternatives:
 
 | ID | Чинник | Вимога SRS | Метрика / критерій |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | DD-1 | Збереженість запланованих спроб | REL-01, FUN-10, 8.2 | 0 завдань у стані `scheduled`, для яких після прогону немає запиту в заглушці або запису в DLQ |
 | DD-2 | СУБД — джерело істини; відновлення розкладу | REL-10 | відновлення ≤ 60 с після втрати даних Redis |
 | DD-3 | Паритет адаптерів | DC-04, MNT-01, EXP-01 | одна реалізація логіки планування для 3 СУБД × 2 брокерів; кількість реалізацій, залежних від адаптера |
@@ -127,7 +127,7 @@
 - **Виправлення:** додати до розділу Decision протокол P1–P7:
 
 | Крок | Дія | Гарантія |
-|---|---|---|
+| --- | --- | --- |
 | P1 | `reschedule`: в одній транзакції з записом спроби — `state = 'scheduled'`, `attempt = n + 1`, `next_attempt_at = t`. Після фіксації — `ZADD sched t "{task_id}:{n+1}"`. Помилка або тайм-аут `ZADD` (200 мс) не скасовує транзакції; збільшується `schedule_index_errors_total{op="add"}` | СУБД — джерело істини (REL-10) |
 | P2 | `claimDue` (Lua, кожна репліка раз на 1 с, N ≤ 200): перевірка ключа епохи `sched:epoch`; за його відсутності — повернення ознаки `LOST`; інакше `ZRANGE sched -inf now BYSCORE LIMIT 0 N` і для кожного члена `ZADD sched XX (now + lease)`, lease = 30 с | оренда замість вилучення: збій після захоплення не втрачає запису |
 | P3 | Публікація в `tasks` із ключем `endpoint_id` (Kafka `acks=all`; RabbitMQ publisher confirm). Після підтвердження — Lua `ackDue`: `ZREM` члена лише за умови, що його score дорівнює значенню оренди | повідомлення повертається до репліки-власника endpoint-а |
@@ -173,7 +173,7 @@
 - **Виправлення:** додати матрицю порівняння (значення — за розрахунками і вимірюваннями цього звіту):
 
 | Чинник | А1. Redis ZSET + СУБД (з протоколом P1–P7) | А2-K. Retry-топіки Kafka | А2-R. Черги очікування RabbitMQ (TTL + DLX) | А3. Опитування СУБД | А4. BullMQ (відкладені завдання в Redis) | А5. Гібрид: СУБД + індекс Redis на вікно H |
-|---|---|---|---|---|---|---|
+| --- | --- | --- | --- | --- | --- | --- |
 | DD-1 Збереженість | так, за умови звірки P5 | так (`acks=all`, RF 3); звірка з СУБД потрібна | так (quorum queues); звірка з СУБД потрібна | так, похідного стану немає | ні: стан завдання в Redis | так, за умови звірки |
 | DD-2 REL-10 | відновлення: Redis 1,9·10⁶ записів за ≈ 7,5 с [вимір]; читання СУБД — вимірювати | стан у брокері дублює СУБД | те саме | виконується без відновлення | суперечить: Redis — джерело істини | відновлення одного вікна (≤ 2,4·10⁵ записів за H = 10 хв) |
 | DD-3 Паритет адаптерів | 1 реалізація індексу; 3 прості запити звірки без блокувань | реалізація лише для Kafka | реалізація лише для RabbitMQ; разом з А2-K — 2 | 3 реалізації захоплення (PostgreSQL, MySQL — `SKIP LOCKED` через сирий SQL; MongoDB — цикл `findOneAndUpdate`) | 1 | як А1 |
@@ -262,7 +262,7 @@
 - **Проблема:** запис у СУБД і запис у Redis не атомарні. Вікна:
 
 | Вікно | Подія | Стан після збою | Наслідок без звірки |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | W1 | фіксація P1 у СУБД → збій pod-а або тайм-аут до `ZADD` | `scheduled` у СУБД, запису в індексі немає; дані Redis не втрачено | ознаки втрати немає, відновлення не запускається, повтор не виконується ніколи |
 | W2 | захоплення з вилученням (`ZREM` у Lua) → збій до підтвердження брокера | запису в індексі і повідомлення в брокері немає | те саме |
 | W3 | `ZADD` завершився на сервері, клієнт отримав тайм-аут і повторив | один член множини (ідемпотентність) | наслідків немає |
@@ -270,6 +270,7 @@
 | W5 | публікація підтверджена, `ackDue` не виконано | оренда спливає, повторна публікація | дублікат повідомлення; P4 відкидає його без доставки |
 
   Сценарій RTM для SRS-NFR-REL-01 (`kubectl delete pod` воркера під навантаженням) може потрапити у вікна W1 і W2. Інваріант 8.2 не допускає жодного завдання без запиту в заглушці або запису в DLQ; одне завдання у вікні W1 або W2 дає результат fail.
+
 - **Виправлення:**
   1. Протокол P1–P6 (D1-07): оренда замість вилучення (усуває W2), fencing за номером спроби (W4, W5), звірка кожні 60 с (W1).
   2. Негативний наслідок у ADR: «Запис у СУБД і в індекс не атомарний. Завдання, запис якого в індекс не виконано, повторюється не пізніше ніж через 60 с + 5 с після запланованого часу за рахунок звірки P5; лічильник `schedule_reconciled_total` фіксує такі випадки.»
@@ -300,7 +301,7 @@
 - **Проблема:** не оцінено розмір індексу і не визначено конфігурації Redis. Розмір за законом Літтла L = λ·W, 142 Б/запис [вимір; розрах, дод. А.4]:
 
 | Сценарій | λ, завдань/с | W, с | L, записів | Пам'ять |
-|---|---|---|---|---|
+| --- | --- | --- | --- | --- |
 | ПН-1 | 0 | — | 0 | 0 |
 | 1% тимчасових відмов, успіх на 2-й спробі | 5 | 30 | 150 | ≈ 21 КБ |
 | REL-02, 10 хв, поштучне відкладення (без D3-02) | 400 | 600 | 240 000 | 34 МБ (виміряно 34,1 МБ) |
@@ -367,12 +368,13 @@
 - **Проблема:** операції СУБД на один повтор [розрах, дод. А.7]:
 
 | Операція | А1 | А2 | А3 |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | Запис `next_attempt_at` (у транзакції спроби) | 1 (обов'язково за REL-10) | 1 | 1 |
 | Захоплення перед спробою | 1 поштучне `UPDATE` | 1 поштучне `UPDATE` | 1/N пакетного `UPDATE … SKIP LOCKED` |
 | Фонові запити | 1 запит звірки / 60 с; повне читання під час відновлення | звірка (аналог P5) | R ≤ 12 запитів/с |
 
   Різниця між А1 і А3 — ≤ 12 запитів читання/с (≤ 0,34% базового навантаження).
+
 - **Виправлення:** «Механізм не додає операцій запису в СУБД понад обов'язкові за SRS-NFR-REL-10; фонові читання — один запит звірки за 60 с і повне читання розкладу під час відновлення.»
 
 ### D3-09 · С · «Простий код» — твердження не підтверджене
@@ -416,7 +418,7 @@
 - **Виправлення:** доповнити каталог метрик (без міток з необмеженою кардинальністю):
 
 | Метрика | Тип | Призначення |
-|---|---|---|
+| --- | --- | --- |
 | `schedule_index_size` | gauge | розмір індексу (D3-03) |
 | `schedule_dispatch_lag_seconds` | histogram | похибка запуску ε (D3-07) |
 | `schedule_reconciled_total` | counter | завдання, відновлені звіркою (D3-01) |
@@ -457,7 +459,7 @@
 ## 4. Узгодженість ADR з діаграмами C4
 
 | Елемент C4 | Стан | Зауваження |
-|---|---|---|
+| --- | --- | --- |
 | L2 `redis` «[Redis 7, Lua]» | версія і ліцензія не визначені | D3-10 |
 | L2 `worker → redis` «Індекс розкладу [RESP/TCP]» | немає TLS / ACL | D3-06 |
 | L2 `api → redis` і `worker → redis` — один екземпляр | конфлікт політик витіснення; спільне блокування Lua | D1-04, D3-03, D3-05 |
@@ -484,7 +486,7 @@ D_n = min(21 600, 60 · 2^(n−1)), n = 1…7: 60 + 120 + 240 + 480 + 960 + 1 92
 ### А.2. Базове навантаження СУБД за ПН-1 [оцінка за потоком даних SRS]
 
 | Компонент | Оператори | Операторів/с | Фіксацій/с |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | API прийому | ключ ідемпотентності, подія, outbox (1 транзакція) | 3 × 500 = 1 500 | 500 |
 | Ретранслятор (2 репліки, інтервал 100 мс) | вибірка `SKIP LOCKED` + позначення опублікованих | 20 + 20 = 40 | 20 |
 | Маршрутизація | читання підписок за 5% промахів кешу; вставка завдань | 25 + 500 = 525 | 500 |
@@ -516,7 +518,7 @@ N(t) = λ_def · t = 400·t; r(t) = N(t)/T_wake, T_wake = 60 с. N(600) = 240 00
 ### А.8. Артефакти реалізації
 
 | Артефакт | А1 | А3 |
-|---|---|---|
+| --- | --- | --- |
 | Порт і адаптер індексу | `ScheduleIndex`, `RedisScheduleIndex` | — |
 | Скрипти | `claimDue.lua`, `ackDue.lua` | SQL захоплення для PostgreSQL і MySQL; цикл `findOneAndUpdate` для MongoDB |
 | Прикладні компоненти | `DueTaskPoller`, `ScheduleReconciler`, `ScheduleIndexRebuilder` (блокування, епоха) | `DueTaskPoller` |
@@ -530,7 +532,7 @@ N(t) = λ_def · t = 400·t; r(t) = N(t)/T_wake, T_wake = 60 с. N(600) = 240 00
 ## Додаток Б. Методика вимірювань
 
 | Вимірювання | Метод | Результат |
-|---|---|---|
+| --- | --- | --- |
 | Пам'ять ZSET | Redis 7.0.15 без збереження; конвеєрне завантаження `ZADD` з членами UUID, score — випадковий у межах 3 840 с; приріст `INFO memory used_memory` і `MEMORY USAGE` | 142 Б/запис (UUID); 141 Б (`uuid:attempt`); 125 Б (16 символів) |
 | Час Lua `claimDue` | ZSET 10⁶ записів, усі прострочені; скрипт `ZRANGE BYSCORE LIMIT N` + `ZADD` оренди для кожного члена; 50 викликів; `INFO commandstats usec_per_call` | N = 100: 523,6 мкс; N = 500: 2 565 мкс; N = 1 000: 5 109 мкс |
 | Ємність ZADD | `redis-benchmark -r 1000000 -c 20` без конвеєризації і з `-P 16` | 90 868 оп/с; 254 453 оп/с |
@@ -658,14 +660,14 @@ D3-16 звіту рецензування.
 ## Зведена таблиця зауважень
 
 | Розділ | К | В | С | Н | Разом |
-|---|---|---|---|---|---|
+| --- | --- | --- | --- | --- | --- |
 | 1. Аудит аргументації (D1) | 2 | 5 | 2 | 1 | 10 |
 | 2. Аналіз альтернатив (D2) | 0 | 4 | 2 | 1 | 7 |
 | 3. Аудит наслідків (D3) | 2 | 5 | 6 | 3 | 16 |
 | **Разом** | **4** | **14** | **10** | **5** | **33** |
 
 | ID | Критичність | Коротко |
-|---|---|---|
+| --- | --- | --- |
 | D1-01 | К | Відсутні рушійні чинники і кількісні сили контексту |
 | D1-02 | В | «Швидкий і популярний» — навантаження 1,1–2,0% ємності, не розрізняє альтернатив |
 | D1-03 | С | ZSET: властивості замість оцінного судження |
@@ -723,25 +725,25 @@ D3-16 звіту рецензування.
 
 ## Джерела
 
-1. Redis — Licenses: https://redis.io/legal/licenses/
-2. Linux Foundation — Valkey 9.0 Delivers Performance and Resiliency for Real-Time Workloads (21.10.2025): https://www.linuxfoundation.org/press/valkey-9.0-delivers-performance-and-resiliency-for-real-time-workloads
-3. Valkey — Valkey Helm: The new way to deploy Valkey on Kubernetes (06.01.2026): https://valkey.io/blog/valkey-helm-chart/
-4. Apache Kafka 4.2.0 Release Announcement (17.02.2026): https://kafka.apache.org/blog/2026/02/17/apache-kafka-4.2.0-release-announcement/
-5. Confluent — Kafka queue semantics, share consumer GA: https://www.confluent.io/blog/kafka-queue-semantics-share-consumer-ga/
-6. KIP-1277: Support Delayed Message in Kafka: https://cwiki.apache.org/confluence/display/KAFKA/KIP-1277:+Support+Delayed+Message+in+Kafka
-7. librdkafka v2.15.0 release notes: https://newreleases.io/project/github/confluentinc/librdkafka/release/v2.15.0
-8. rabbitmq-delayed-message-exchange (README, архівований репозиторій): https://github.com/rabbitmq/rabbitmq-delayed-message-exchange
-9. RabbitMQ — Time-To-Live and Expiration: https://www.rabbitmq.com/docs/ttl
-10. Bitnami — Upcoming changes to the Bitnami catalog: https://github.com/bitnami/containers/issues/83267
-11. ioredis 6.0.0 README: https://cdn.jsdelivr.net/npm/ioredis@6.0.0/README.md
-12. OpenLogic — MySQL 8 End of Life: https://www.openlogic.com/blog/mysql-8-end-of-life
-13. MongoDB — db.collection.findOneAndUpdate(): https://www.mongodb.com/docs/manual/reference/method/db.collection.findOneAndUpdate/
-14. AWS — Announcing Amazon ElastiCache for Valkey (08.10.2024): https://aws.amazon.com/about-aws/whats-new/2024/10/amazon-elasticache-valkey
+1. Redis — Licenses: <https://redis.io/legal/licenses/>
+2. Linux Foundation — Valkey 9.0 Delivers Performance and Resiliency for Real-Time Workloads (21.10.2025): <https://www.linuxfoundation.org/press/valkey-9.0-delivers-performance-and-resiliency-for-real-time-workloads>
+3. Valkey — Valkey Helm: The new way to deploy Valkey on Kubernetes (06.01.2026): <https://valkey.io/blog/valkey-helm-chart/>
+4. Apache Kafka 4.2.0 Release Announcement (17.02.2026): <https://kafka.apache.org/blog/2026/02/17/apache-kafka-4.2.0-release-announcement/>
+5. Confluent — Kafka queue semantics, share consumer GA: <https://www.confluent.io/blog/kafka-queue-semantics-share-consumer-ga/>
+6. KIP-1277: Support Delayed Message in Kafka: <https://cwiki.apache.org/confluence/display/KAFKA/KIP-1277:+Support+Delayed+Message+in+Kafka>
+7. librdkafka v2.15.0 release notes: <https://newreleases.io/project/github/confluentinc/librdkafka/release/v2.15.0>
+8. rabbitmq-delayed-message-exchange (README, архівований репозиторій): <https://github.com/rabbitmq/rabbitmq-delayed-message-exchange>
+9. RabbitMQ — Time-To-Live and Expiration: <https://www.rabbitmq.com/docs/ttl>
+10. Bitnami — Upcoming changes to the Bitnami catalog: <https://github.com/bitnami/containers/issues/83267>
+11. ioredis 6.0.0 README: <https://cdn.jsdelivr.net/npm/ioredis@6.0.0/README.md>
+12. OpenLogic — MySQL 8 End of Life: <https://www.openlogic.com/blog/mysql-8-end-of-life>
+13. MongoDB — db.collection.findOneAndUpdate(): <https://www.mongodb.com/docs/manual/reference/method/db.collection.findOneAndUpdate/>
+14. AWS — Announcing Amazon ElastiCache for Valkey (08.10.2024): <https://aws.amazon.com/about-aws/whats-new/2024/10/amazon-elasticache-valkey>
 
 ## Неперевірені твердження
 
 | Твердження | Де використано |
-|---|---|
+| --- | --- |
 | Підтримка share consumer у `@confluentinc/kafka-javascript` | D2-02, D3-16 |
 | Відсутність API `FOR UPDATE SKIP LOCKED` у поточній версії Prisma Client | D1-06, D2-04 |
 | Налаштування гарантії at-least-once для dead-lettering у quorum queues | D2-03 |
