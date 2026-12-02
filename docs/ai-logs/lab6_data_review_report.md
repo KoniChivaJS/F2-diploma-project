@@ -1,7 +1,7 @@
 # Data Review: логіко-фізична схема БД платформи гарантованої доставки вебхуків (ERD v1)
 
 | Атрибут | Значення |
-|---|---|
+| --- | --- |
 | Об'єкт аудиту | `lab6/data/erd_v1.mmd` — 13 сутностей, 13 зв'язків (Mermaid `erDiagram`) |
 | Базис перевірки | SRS v1.0 (`lab5/srs.md`); ADR-001 (`lab5/adr/0001-choice-of-technology.md`), протокол P1–P7; C4 L3 Delivery Worker (`lab5/c4/l3_v2.mmd`), порти `TaskRepository`, `SubscriptionReader`, `AttemptLog`, `EndpointState` |
 | Цільова СУБД | PostgreSQL 18 (базова конфігурація експерименту) |
@@ -14,7 +14,7 @@
 **Шкала критичності.**
 
 | Позначка | Критерій |
-|---|---|
+| --- | --- |
 | **К** — критична | Вимога рівня Must або обмеження SRS-DC-* нереалізовні на схемі; порушення ізоляції середовищ клієнтів (SRS-NFR-SEC-11); протокол ADR-001 не має носія даних |
 | **В** — висока | Порушення вимоги Should або NFR; аномалія даних, що виявляється в експерименті; ризик продуктивності на обсягах ПН-1 |
 | **С** — середня | Якість моделі, супроводжуваність, захисні обмеження (defense in depth) |
@@ -36,7 +36,7 @@
 ### 1.1. Перевірка нормальних форм ERD v1
 
 | Сутність | 1NF | 2NF | 3NF | Примітка |
-|---|---|---|---|---|
+| --- | --- | --- | --- | --- |
 | ENVIRONMENTS | так | так | так | — |
 | MEMBERSHIPS | так | так | так формально | змінюваний атрибут `user_email` як ідентифікатор користувача (E1-01) |
 | API_KEYS | **ні** | так | так | `scopes varchar` — список значень (E1-02) |
@@ -53,10 +53,13 @@
 ### E1-01 · В · Відсутня сутність користувача; `user_email` як ідентифікатор
 
 **Фрагмент.**
-```
+
+```text
 MEMBERSHIPS { uuid id PK; uuid environment_id FK; varchar user_email; varchar role }
 ```
+
 **Проблема.**
+
 1. Зв'язок M:N «середовище клієнта — користувач» розв'язано асоціативною сутністю без другої сторони: сутності користувача немає.
 2. Адреса e-mail повторюється в кожному членстві. Зміна адреси вимагає оновлення N рядків (аномалія оновлення). Вилучення останнього членства знищує відомості про користувача (аномалія вилучення).
 3. Портал автентифікує користувачів через OIDC (SRS-NFR-SEC-12, Keycloak). Стабільний ідентифікатор суб'єкта — пара `(iss, sub)`, а не e-mail. Повторне призначення адреси в провайдері ідентичності надає новому власнику адреси права попереднього.
@@ -64,6 +67,7 @@ MEMBERSHIPS { uuid id PK; uuid environment_id FK; varchar user_email; varchar ro
 5. SRS-FUN-06.4 вимагає адрес усіх адміністраторів середовища клієнта: адреса має належати користувачу, роль — членству.
 
 **Виправлення.**
+
 ```sql
 CREATE TABLE users (
   id uuid PRIMARY KEY DEFAULT uuidv7(),
@@ -80,6 +84,7 @@ CREATE TABLE memberships (
   created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now(),
   PRIMARY KEY (environment_id, user_id));
 ```
+
 Роль `platform_operator` (SRS, розділ 2.3) членством не моделюється: вона належить API-ключу оператора (E2-06).
 
 **Вимоги:** SRS-FUN-06.4, SRS-NFR-SEC-12, розділ 2.3.
@@ -91,10 +96,12 @@ CREATE TABLE memberships (
 **Проблема.** Список областей дії в одному рядковому полі порушує 1NF. Перевірка 403 за SRS-NFR-SEC-01 залежить від розбору рядка; СУБД не контролює допустимі значення.
 
 **Виправлення.** PostgreSQL — масив перелічуваного типу з перевіркою:
+
 ```sql
 CREATE TYPE api_key_scope AS ENUM ('events:write','mgmt:read','mgmt:write','platform:admin');
 ALTER TABLE api_keys ADD COLUMN scopes api_key_scope[] NOT NULL CHECK (cardinality(scopes) >= 1);
 ```
+
 MySQL 8.4 — колонка `JSON` або таблиця зв'язку `api_key_scopes(api_key_id, scope)`; MongoDB — масив рядків із перевіркою `$jsonSchema.enum`. Скалярні списки Prisma для MySQL недоступні [НП], тому для адаптера MySQL — таблиця зв'язку.
 
 **Вимоги:** SRS-NFR-SEC-01.
@@ -102,17 +109,21 @@ MySQL 8.4 — колонка `JSON` або таблиця зв'язку `api_key
 ### E1-03 · В · `EVENT_TYPES` поєднує тип і версію схеми; `EVENTS.event_type` дублює назву
 
 **Фрагмент.**
-```
+
+```text
 EVENT_TYPES { uuid id PK; uuid environment_id FK; varchar name; int version; text json_schema }
 EVENTS      { ...; varchar event_type; ... }
 EVENT_TYPES ||--o{ SUBSCRIPTIONS : "used by"
 ```
+
 **Проблема.**
+
 1. Один рядок `EVENT_TYPES` відповідає одній версії схеми. Підписка посилається на рядок конкретної версії. Реєстрація несумісної версії (SRS-FUN-11) створює новий рядок, а наявні підписки до нього не прив'язані: події нової версії не маршрутизуються без помилки. Наслідок — порушення інваріанта 8.2 без сигналу.
 2. Атрибути рівня типу (стан архівування, опис) за ключа `(environment_id, name, version)` залежать лише від `(environment_id, name)` — часткова залежність (2NF).
 3. `EVENTS.event_type` зберігає назву без FK і без версії. Неможливо встановити, за якою версією JSON Schema валідовано подію (SRS-FUN-01.2), і перевірити відповідність назви зареєстрованому типу (SRS-FUN-01.3).
 
 **Виправлення.** Розділення на тип і версію; подія посилається на версію, підписка — на тип.
+
 ```sql
 CREATE TABLE event_types (
   id uuid PRIMARY KEY DEFAULT uuidv7(),
@@ -131,6 +142,7 @@ CREATE TABLE event_type_versions (
   FOREIGN KEY (event_type_id, environment_id) REFERENCES event_types (id, environment_id) ON DELETE CASCADE);
 -- events: event_type_id + schema_version, FK (environment_id, event_type_id, schema_version) — E2-04
 ```
+
 **Вимоги:** SRS-FUN-01.2, SRS-FUN-01.3, SRS-FUN-02.3, SRS-FUN-11, інваріант 8.2.
 
 ### E1-04 · С · Контрольована денормалізація не задекларована
@@ -142,7 +154,7 @@ CREATE TABLE event_type_versions (
 **Виправлення.** Реєстр допустимої денормалізації цільової схеми. Кожне скопійоване значення входить до складеного FK, тому розбіжність із джерелом неможлива.
 
 | Атрибут-копія | Таблиці | Джерело | Призначення | Механізм узгодженості |
-|---|---|---|---|---|
+| --- | --- | --- | --- | --- |
 | `environment_id` | subscriptions, signing_secrets, endpoint_state, event_type_versions, events, idempotency_keys, outbox, delivery_tasks, delivery_attempts | батьківська сутність | предикат RLS, DRR, обхід P5/P6 | складений FK `(…, environment_id)` |
 | `event_created_at` | idempotency_keys, outbox, delivery_tasks, delivery_attempts | `events.created_at` | ключ партиції, відсікання партицій, вирівнювання строку зберігання | входить до FK на `events` / `delivery_tasks` |
 | `endpoint_id`, `event_id` | delivery_attempts | `delivery_tasks` | індекс журналу спроб (SRS-FUN-07.2), поля запису за SRS-FUN-07.1 | FK за природним ключем завдання (E2-08) |
@@ -152,16 +164,20 @@ CREATE TABLE event_type_versions (
 ### E1-05 · С · Похідний і дубльований стан у `DELIVERY_TASKS` та `OUTBOX`
 
 **Фрагмент.**
-```
+
+```text
 DELIVERY_TASKS { ...; int attempt; ...; text last_error }
 OUTBOX         { uuid id PK; uuid event_id FK; boolean published; timestamp created_at }
 ```
+
 **Проблема.**
+
 1. `DELIVERY_TASKS.attempt` дорівнює максимальному номеру спроби в `DELIVERY_ATTEMPTS` (похідний атрибут). Атрибут потрібен як fencing-токен протоколу P1/P4, тому вилученню не підлягає. Інваріант не задекларовано.
 2. `last_error text` дублює дані останньої спроби в неструктурованому вигляді й може містити персональні дані з тіла відповіді отримувача.
 3. `OUTBOX.published` — прапорець, що змінюється одним UPDATE на кожну подію, після чого рядок вилучається (SRS-NFR-REL-12). Кожна подія створює дві зайві версії рядка (UPDATE і DELETE).
 
 **Виправлення.**
+
 1. Задекларувати інваріант: `delivery_tasks.attempt = max(delivery_attempts.attempt)` для завдання; запис спроби і зміна `attempt` — в одній транзакції (ADR-001 P1).
 2. Замінити `last_error` на `last_status_code smallint` і `last_error_class error_class` (E3-03).
 3. Вилучати запис outbox після підтвердження брокера без проміжного UPDATE (E3-13). Поле `published` вилучити. SRS-NFR-REL-12 («видаляються через ≤ 24 год») цим виконується.
@@ -177,7 +193,7 @@ OUTBOX         { uuid id PK; uuid event_id FK; boolean published; timestamp crea
 **Виправлення.** Рішення за агрегатами:
 
 | Агрегат / зв'язок | Рішення | Обґрунтування |
-|---|---|---|
+| --- | --- | --- |
 | `endpoints` ← `signing_secrets` | **вкладення** (масив ≤ 3 елементів) | обмежена кардинальність (активний + попередній у перехідний період SRS-FUN-06.2); читаються разом під час підпису |
 | `endpoints` ← `endpoint_state` | **окрема колекція** (1:1) | частий запис стану паркування; запис конфігурації не повинен конкурувати з ним |
 | `endpoints` ← `subscriptions` | **посилання** | ≤ 1 000 на середовище клієнта (SRS-NFR-SEC-18); маршрутизація вибирає за `(environment_id, event_type_id)` |
@@ -196,30 +212,36 @@ OUTBOX         { uuid id PK; uuid event_id FK; boolean published; timestamp crea
 **Проблема.** SRS-FUN-01.6 вимагає атомарного запису події та outbox. У MongoDB дві колекції потребують багатодокументної транзакції. Час життя транзакції за замовчуванням — 60 с [S18]. На шляху прийому (p95 ≤ 100 мс) транзакція додає накладні витрати, які потрапляють у порівняння СУБД (SRS-RQ-02).
 
 **Виправлення.** У адаптері MongoDB стан outbox зберігається у вкладеному полі документа події. Запис одного документа атомарний без транзакції. Ретранслятор вибирає документи за частковим індексом:
+
 ```js
 db.events.createIndex({ "outbox.created_at": 1 },
   { partialFilterExpression: { "outbox.pending": true } });
 // після підтвердження брокера:
 db.events.updateOne({ _id, "outbox.pending": true }, { $unset: { outbox: "" } });
 ```
+
 Відмінність адаптера документується за SRS-NFR-MNT-01.
 
 **Вимоги:** SRS-FUN-01.6, SRS-DC-03, SRS-NFR-PERF-01, SRS-NFR-MNT-01.
 
 ---
+
 ## 2. Цілісність і зв'язки (E2)
 
 ### E2-01 · К · Міжсередовищні посилання в `SUBSCRIPTIONS`
 
 **Фрагмент.**
-```
+
+```text
 ENDPOINTS ||--o{ SUBSCRIPTIONS : has
 EVENT_TYPES ||--o{ SUBSCRIPTIONS : "used by"
 SUBSCRIPTIONS { uuid id PK; uuid endpoint_id FK; uuid event_type_id FK; text filter }
 ```
+
 **Проблема.** Простий FK не перевіряє, що endpoint і тип події належать одному середовищу клієнта. Підписка з endpoint-ом середовища B і типом середовища A допустима. RLS цього не виявляє: перевірки посилальної цілісності виконуються в обхід row security [S3]. Наслідок — доставка подій середовища A на endpoint середовища B (OWASP API1:2023), порушення SRS-NFR-SEC-11.
 
 **Виправлення.** Атрибут `environment_id` у дочірній таблиці і складені FK на унікальні пари `(id, environment_id)` батьківських таблиць:
+
 ```sql
 ALTER TABLE endpoints   ADD CONSTRAINT uq_endpoints_id_env   UNIQUE (id, environment_id);
 ALTER TABLE event_types ADD CONSTRAINT uq_event_types_id_env UNIQUE (id, environment_id);
@@ -236,6 +258,7 @@ CREATE TABLE subscriptions (
   FOREIGN KEY (endpoint_id, environment_id)   REFERENCES endpoints   (id, environment_id) ON DELETE CASCADE,
   FOREIGN KEY (event_type_id, environment_id) REFERENCES event_types (id, environment_id) ON DELETE RESTRICT);
 ```
+
 Тест T1: вставка підписки з endpoint-ом середовища B і типом середовища A відхиляється (`violates foreign key constraint subscriptions_event_type_id_environment_id_fkey`). Той самий шаблон застосовано до `signing_secrets`, `endpoint_state`, `event_type_versions`.
 
 **Вимоги:** SRS-NFR-SEC-11, SRS-FUN-02.3, SRS-FUN-06.1.
@@ -243,14 +266,17 @@ CREATE TABLE subscriptions (
 ### E2-02 · К · `DELIVERY_TASKS.environment_id` без FK; ромб залежностей
 
 **Фрагмент.**
-```
+
+```text
 EVENTS ||--o{ DELIVERY_TASKS : "fans out to"
 ENDPOINTS ||--o{ DELIVERY_TASKS : receives
 DELIVERY_TASKS { uuid id PK; uuid event_id FK; uuid endpoint_id FK; uuid environment_id; ... }
 ```
+
 **Проблема.** Три незалежні значення середовища (завдання, подія, endpoint) не узгоджені обмеженням. Можливі стани: завдання середовища A для події середовища B; ваги DRR застосовуються до чужого середовища (SRS-FUN-05.3); предикат RLS за `environment_id` завдання відкриває завдання іншому середовищу; ADR-001 P5 обходить завдання «за середовищами клієнтів» за неперевіреним атрибутом.
 
 **Виправлення.** Два складені FK замикають ромб:
+
 ```sql
 -- delivery_tasks (фрагмент, повний DDL — розділ 7.2)
   FOREIGN KEY (event_id, environment_id, event_created_at)
@@ -258,6 +284,7 @@ DELIVERY_TASKS { uuid id PK; uuid event_id FK; uuid endpoint_id FK; uuid environ
   FOREIGN KEY (endpoint_id, environment_id)
     REFERENCES endpoints (id, environment_id)
 ```
+
 Тест T4: завдання середовища B для події середовища A відхиляється (`delivery_tasks_event_id_environment_id_event_created_at_fkey`).
 
 **Вимоги:** SRS-NFR-SEC-11, SRS-FUN-05.3, ADR-001 P5–P6, інваріант 8.2.
@@ -269,7 +296,7 @@ DELIVERY_TASKS { uuid id PK; uuid event_id FK; uuid endpoint_id FK; uuid environ
 **Проблема.**
 
 | Інваріант | Вимога | Наслідок відсутності |
-|---|---|---|
+| --- | --- | --- |
 | одне завдання на пару (подія, endpoint) | SRS-FUN-02.4; `RouteEventUseCase` — «ідемпотентне створення за унікальним ключем `(event_id, endpoint_id)`» (L3) | повторна доставка повідомлення `events` брокером (at-least-once) створює дубль завдання з іншим `webhook-id`; отримувач не дедуплікує |
 | один ключ ідемпотентності в середовищі клієнта за 24 год | SRS-FUN-01.4–01.5 | 50 паралельних запитів (RTM) створюють > 1 подію |
 | унікальність типу події в середовищі клієнта | SRS-FUN-01.3, SRS-FUN-11 | неоднозначний вибір JSON Schema |
@@ -278,6 +305,7 @@ DELIVERY_TASKS { uuid id PK; uuid event_id FK; uuid endpoint_id FK; uuid environ
 | один запис спроби на номер спроби | SRS-FUN-07.1 | повторний запис спроби після рестарту воркера |
 
 **Виправлення.**
+
 ```sql
 ALTER TABLE delivery_tasks ADD CONSTRAINT uq_delivery_tasks_route
   UNIQUE (event_id, endpoint_id, environment_id, event_created_at);
@@ -289,6 +317,7 @@ CREATE UNIQUE INDEX uq_subscriptions_pair ON subscriptions (endpoint_id, event_t
   WHERE deleted_at IS NULL;
 -- delivery_attempts: PRIMARY KEY (event_id, endpoint_id, event_created_at, attempt)
 ```
+
 Маршрутизація: `INSERT … ON CONFLICT ON CONSTRAINT uq_delivery_tasks_route DO NOTHING`. Тест T3: повторна вставка повертає `INSERT 0 0`.
 
 Обмеження: у партиціонованій таблиці унікальність можлива лише з ключем партиції [S2]. Глобальна унікальність `id` у партиціонованих таблицях (`events`, `delivery_tasks`, `audit_log`) забезпечується генерацією UUIDv7 (E3-01), а не обмеженням. Ключ `uq_delivery_tasks_route` залишається унікальним за парою (подія, endpoint), оскільки `event_created_at` і `environment_id` функціонально залежать від `event_id`.
@@ -302,6 +331,7 @@ CREATE UNIQUE INDEX uq_subscriptions_pair ON subscriptions (endpoint_id, event_t
 **Проблема.** Подія не посилається на зареєстрований тип: SRS-FUN-01.3 («незареєстрований `type` → 422») не підкріплено цілісністю; архівування типу (SRS-FUN-11) не має зворотного зв'язку з подіями; маршрутизація порівнює рядки, тоді як підписка посилається на ідентифікатор.
 
 **Виправлення.**
+
 ```sql
 -- events (фрагмент)
   event_type_id  uuid    NOT NULL,
@@ -309,13 +339,16 @@ CREATE UNIQUE INDEX uq_subscriptions_pair ON subscriptions (endpoint_id, event_t
   FOREIGN KEY (environment_id, event_type_id, schema_version)
     REFERENCES event_type_versions (environment_id, event_type_id, schema_version)
 ```
+
 Один складений FK одночасно перевіряє реєстрацію типу, версію схеми і належність середовищу клієнта. Перевірка — одна індексна вибірка з таблиці розміром у кілька КБ, яка розміщується в `shared_buffers`.
 
 Mermaid:
-```
+
+```text
 EVENT_TYPES ||--|{ EVENT_TYPE_VERSIONS : "versioned by"
 EVENT_TYPE_VERSIONS ||--o{ EVENTS : "validates"
 ```
+
 **Вимоги:** SRS-FUN-01.2–01.3, SRS-FUN-02.3, SRS-FUN-11.
 
 ### E2-05 · С · Кардинальність `EVENTS ||--|| OUTBOX`
@@ -325,12 +358,15 @@ EVENT_TYPE_VERSIONS ||--o{ EVENTS : "validates"
 **Проблема.** Нотація `||--||` означає «рівно один запис outbox на подію протягом усього життя». Записи outbox вилучаються ≤ 24 год після публікації (SRS-NFR-REL-12), а події зберігаються до 30 діб. Фізично 1:1 не гарантовано: без UNIQUE на `outbox.event_id` можливі два записи для однієї події.
 
 **Виправлення.**
-```
+
+```text
 EVENTS ||--o| OUTBOX : "pending publication"
 ```
+
 ```sql
 ALTER TABLE outbox ADD CONSTRAINT uq_outbox_event UNIQUE (event_id, environment_id, event_created_at);
 ```
+
 **Вимоги:** SRS-FUN-01.6, SRS-FUN-02.1–02.2, SRS-NFR-REL-12.
 
 ### E2-06 · В · `API_KEYS.environment_id` обов'язковий, а ключ оператора не належить середовищу
@@ -338,11 +374,13 @@ ALTER TABLE outbox ADD CONSTRAINT uq_outbox_event UNIQUE (event_id, environment_
 **Фрагмент.** `ENVIRONMENTS ||--o{ API_KEYS : has`; `API_KEYS { uuid environment_id FK; ... }`
 
 **Проблема.**
+
 1. Роль `platform_operator` автентифікується API-ключем (SRS, розділ 2.3) і керує всіма середовищами клієнтів. Обов'язковий FK не дає змоги зберегти такий ключ.
 2. Пошук ключа за хешем виконується до того, як відоме середовище клієнта. Під RLS із предикатом за середовищем запит автентифікації не бачить жодного рядка (default deny).
 3. Тип ключа (виробник / оператор) не зберігається; узгодженість ролі й областей дії не контролюється.
 
 **Виправлення.**
+
 ```sql
 CREATE TABLE api_keys (
   id uuid PRIMARY KEY DEFAULT uuidv7(),
@@ -363,6 +401,7 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
   SELECT id, environment_id, scopes FROM api_keys
   WHERE key_hash = p_hash AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > now()) $$;
 ```
+
 **Вимоги:** розділ 2.3, SRS-FUN-09, SRS-NFR-SEC-01, SRS-NFR-SEC-11.
 
 ### E2-07 · С · Політики вилучення (`ON DELETE`) не визначені
@@ -370,13 +409,14 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
 **Фрагмент.** Усі зв'язки ERD v1 — без політики вилучення; `ENVIRONMENTS ||--o{ AUDIT_LOG : records`.
 
 **Проблема.**
+
 1. SRS-FUN-12 передбачає вилучення середовища клієнта. Каскадне вилучення знищує журнал аудиту, строк зберігання якого ≥ 1 рік (SRS-NFR-SEC-10), і записи DLQ до закінчення 30 діб.
 2. Фізичне вилучення endpoint-а за наявності завдань запускає перевірку FK у `delivery_tasks` (≈ 1,3·10⁹ рядків за 30 діб, E5). Повного індексу за `endpoint_id` у `delivery_tasks` немає (лише часткові, E3-09), тому перевірка — повне сканування партицій.
 
 **Виправлення.**
 
 | Зв'язок | Політика |
-|---|---|
+| --- | --- |
 | environments → memberships, api_keys, event_types, endpoints | `ON DELETE CASCADE`; фізичне вилучення виконує фонове завдання після м'якого вилучення (`deleted_at`) і закінчення строку зберігання даних |
 | endpoints → subscriptions, signing_secrets, endpoint_state | `ON DELETE CASCADE` |
 | event_types → subscriptions | `ON DELETE RESTRICT` (архівування — `archived_at`) |
@@ -394,6 +434,7 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
 **Проблема.** SRS-FUN-07.1 вимагає полів `task_id`, `event_id`, `endpoint_id`, номер спроби, час початку, тривалість, HTTP-код або клас помилки, перші 1 КБ тіла. `GET /v1/endpoints/{id}/attempts` (SRS-FUN-07.2) фільтрує за endpoint-ом та інтервалом часу; без `endpoint_id` у таблиці спроб запит потребує з'єднання з `delivery_tasks` (1,3·10⁹ рядків). Копія `endpoint_id` без FK може розійтися з завданням.
 
 **Виправлення.** FK за природним ключем завдання `(event_id, endpoint_id, environment_id, event_created_at)`, який збігається з `uq_delivery_tasks_route`. Поля `event_id` і `endpoint_id` входять до ключа і тому не створюють транзитивної залежності; `task_id` надається поданням.
+
 ```sql
 CREATE TABLE delivery_attempts (
   event_id uuid NOT NULL, endpoint_id uuid NOT NULL, environment_id uuid NOT NULL,
@@ -418,6 +459,7 @@ FROM delivery_attempts a
 JOIN delivery_tasks t ON t.event_id = a.event_id AND t.endpoint_id = a.endpoint_id
                      AND t.event_created_at = a.event_created_at;
 ```
+
 Альтернатива з меншим індексом: PK `(task_id, event_created_at, attempt)` і копія `endpoint_id` без FK. Вимірювання (T12): PK із чотирьох атрибутів — 97 Б/рядок (UUIDv4), що на ≈ 2,2 ГБ/добу більше за PK із трьох атрибутів за ПН-1. Вибір — цілісність ціною обсягу індексу; рішення фіксується в описі схеми.
 
 **Вимоги:** SRS-FUN-07.1–07.2.
@@ -429,11 +471,13 @@ JOIN delivery_tasks t ON t.event_id = a.event_id AND t.endpoint_id = a.endpoint_
 **Проблема.** PostgreSQL допускає FK, що посилається на партиціоновану таблицю [S8]. Пряме `DROP TABLE` партиції, на яку посилаються FK, відхиляється навіть за відсутності рядків (тест T10: `cannot drop table events_p20261202 because other objects depend on it`).
 
 **Виправлення.** Строк зберігання реалізується відокремленням партицій (`DETACH PARTITION`) у порядку «від дочірніх до батьківських», далі — `DROP`:
+
 ```sql
 ALTER TABLE delivery_attempts DETACH PARTITION delivery_attempts_p20261102;  DROP TABLE delivery_attempts_p20261102;
 ALTER TABLE delivery_tasks    DETACH PARTITION delivery_tasks_p20261102;     DROP TABLE delivery_tasks_p20261102;
 ALTER TABLE events            DETACH PARTITION events_p20261102;             DROP TABLE events_p20261102;
 ```
+
 `DETACH` партиції `events` перевіряє відсутність посилань у `outbox` та `idempotency_keys` і відхиляється за їх наявності (тест T10: `removing partition "events_p20261203" violates foreign key constraint`). Виконавець — наявний Kubernetes CronJob (SRS, розділ 2.1); він також створює партиції на 7 діб наперед.
 
 **Вимоги:** SRS-NFR-SEC-08, SRS-NFR-SEC-09.
@@ -445,20 +489,24 @@ ALTER TABLE events            DETACH PARTITION events_p20261102;             DRO
 **Проблема.** Endpoint без секрету не може бути підписаний (SRS-FUN-03.2), тому мінімальна кардинальність — 1. Обмеження «не більше одного основного активного секрету» відсутнє; перехідний період ротації (SRS-FUN-06.2, 1–168 год) не має атрибутів.
 
 **Виправлення.**
-```
+
+```text
 ENDPOINTS ||--|{ SIGNING_SECRETS : "signs with"
 ```
+
 ```sql
 CREATE UNIQUE INDEX uq_signing_secrets_primary ON signing_secrets (endpoint_id)
   WHERE valid_until IS NULL AND revoked_at IS NULL;
 CREATE INDEX ix_signing_secrets_active ON signing_secrets (endpoint_id, valid_from)
   WHERE revoked_at IS NULL;
 ```
+
 Мінімальна кардинальність 1 забезпечується створенням endpoint-а і першого секрету в одній транзакції API керування; декларативно в PostgreSQL не виражається.
 
 **Вимоги:** SRS-FUN-03.2, SRS-FUN-06.2, SRS-NFR-SEC-03.
 
 ---
+
 ## 3. Типи даних, продуктивність та індексування (E3)
 
 ### E3-01 · В · Тип і спосіб генерації первинних ключів
@@ -466,11 +514,13 @@ CREATE INDEX ix_signing_secrets_active ON signing_secrets (endpoint_id, valid_fr
 **Фрагмент.** `uuid id PK` у всіх сутностях; спосіб генерації не визначено.
 
 **Проблема.**
+
 1. UUIDv4 (`gen_random_uuid()`, `crypto.randomUUID()`) розподіляє вставки рівномірно по всьому B-tree. На 500 вставок/с у 3 таблиці з 2–3 UUID-індексами кожна сторінка індексу стає «гарячою»; після контрольної точки зростає кількість повних образів сторінок у WAL.
 2. Вимірювання (T13, 500 000 вставок у порядку надходження, 500 рядків/с модельного часу): PK UUIDv4 — 39,4 Б/рядок, PK UUIDv7 — 31,6 Б/рядок (−20%); вставки UUIDv7 локалізовані в правій гілці індексу.
 3. MySQL 8.4: функція `UUID()` генерує UUID версії 1, функції UUIDv7 немає [S17]. В InnoDB первинний ключ є кластерним індексом [НП], тому випадковий PK визначає фізичний порядок рядків таблиці.
 
 **Виправлення.**
+
 - Формат ідентифікаторів — UUIDv7 (RFC 9562). PostgreSQL 18 надає `uuidv7()` [S1]; Prisma ORM підтримує `@default(uuid(7))` з версії 5.18 [S25].
 - Для паритету адаптерів (PostgreSQL, MySQL, MongoDB) ідентифікатор генерує застосунок через порт `IdGenerator` поряд із наявними портами `Clock · Random` (L3); `DEFAULT uuidv7()` у PostgreSQL — запасний варіант для вставок поза застосунком.
 - Відображення: PostgreSQL `uuid` (`@db.Uuid`); MySQL `BINARY(16)` (`Bytes @db.Binary(16)`) або `CHAR(36)` (`@db.Char(36)`), не тип за замовчуванням `varchar(191)` [S24]; MongoDB — `BinData` підтипу 4.
@@ -483,6 +533,7 @@ CREATE INDEX ix_signing_secrets_active ON signing_secrets (endpoint_id, valid_fr
 **Фрагмент.** `timestamp created_at`, `timestamp next_attempt_at`, `timestamp expires_at` тощо.
 
 **Проблема.**
+
 1. `timestamp without time zone` не фіксує зсув; значення залежить від параметра `TimeZone` сесії, що записала рядок. Обчислення `webhook_e2e_delivery_seconds` (SRS-NFR-PERF-02), `outbox_relay_lag_seconds` (SRS-NFR-PERF-04), відхилення відмітки часу ±5 хв (SRS-NFR-SEC-04) і вікна 24 год (SRS-FUN-01.4) стають залежними від конфігурації клієнтів.
 2. Prisma ORM за замовчуванням відображає `DateTime` у PostgreSQL на `timestamp(3)` [S22], у MySQL — на `DATETIME(3)` [S24].
 3. MySQL `TIMESTAMP` має діапазон до 2038-01-19 03:14:07 UTC і перетворюється за часовим поясом сесії; `DATETIME` не перетворюється і має діапазон до 9999 р. [S14].
@@ -496,11 +547,13 @@ CREATE INDEX ix_signing_secrets_active ON signing_secrets (endpoint_id, valid_fr
 **Фрагмент.** `DELIVERY_ATTEMPTS { varchar status_code; int duration; text response_body; ... }`; `DELIVERY_TASKS { text last_error }`
 
 **Проблема.**
+
 1. `status_code varchar` допускає довільні рядки; фільтр за результатом (SRS-FUN-07.2) і класифікація (SRS-FUN-03.3) потребують числового коду або класу помилки. Для тайм-ауту і помилки з'єднання HTTP-коду немає: поле має бути NULL, а клас помилки — окремим атрибутом.
 2. `duration int` без одиниці виміру.
 3. `response_body text` не обмежене. SRS-FUN-07.1 вимагає зберігати перші 1 КБ; SRS-NFR-SEC-05 обмежує тіло відповіді 64 КБ. Тіло відповіді отримувача може містити байти, що не є коректним UTF-8; вставка в `text` завершується помилкою кодування, і запис спроби втрачається.
 
 **Виправлення.**
+
 ```sql
 CREATE TYPE attempt_outcome AS ENUM ('success','transient','permanent');
 CREATE TYPE error_class AS ENUM ('timeout','connect','tls','dns','ssrf_blocked','response_too_large','http_status');
@@ -512,6 +565,7 @@ CREATE TYPE error_class AS ENUM ('timeout','connect','tls','dns','ssrf_blocked',
   response_excerpt bytea CHECK (octet_length(response_excerpt) <= 1024),
   CHECK (status_code IS NOT NULL OR error_class IS NOT NULL)
 ```
+
 **Вимоги:** SRS-FUN-03.3, SRS-FUN-07.1–07.2, SRS-NFR-SEC-05.
 
 ### E3-04 · К · Секрет підпису у відкритому вигляді
@@ -521,6 +575,7 @@ CREATE TYPE error_class AS ENUM ('timeout','connect','tls','dns','ssrf_blocked',
 **Проблема.** Обмеження проєктування SRS-DC-07 (envelope encryption) і вимога SRS-NFR-SEC-03 («у СУБД відсутні значення секретів у відкритому вигляді») не мають носія в схемі. Поле `secret text` не містить ні зашифрованого DEK, ні версії KEK, необхідної для ротації KEK кожні 90 діб без повторного шифрування даних. Перевірка RTM («0 збігів відкритого значення секрету під час сканування таблиць») для поточної схеми не проходить.
 
 **Виправлення.**
+
 ```sql
 CREATE TABLE signing_secrets (
   id uuid PRIMARY KEY DEFAULT uuidv7(),
@@ -538,6 +593,7 @@ CREATE TABLE signing_secrets (
   FOREIGN KEY (endpoint_id, environment_id) REFERENCES endpoints (id, environment_id) ON DELETE CASCADE,
   CHECK (valid_until IS NULL OR valid_until > valid_from));
 ```
+
 Роль СУБД воркера має лише `SELECT` на `signing_secrets`; розшифрування DEK — у порту `SecretResolver` (L3).
 
 **Вимоги:** SRS-DC-07, SRS-NFR-SEC-03, SRS-NFR-REL-14, SRS-FUN-06.2.
@@ -559,12 +615,14 @@ CREATE TABLE signing_secrets (
 **Проблема.** Множина допустимих значень не контролюється; помилка в рядку стану (`'inflight'` замість `'in_flight'`) виводить завдання з-під звірки P5. У PostgreSQL `varchar` без довжини і `text` не відрізняються продуктивністю [S6]; проблема — у відсутності домену, а не в типі. Prisma `String` у MySQL за замовчуванням — `varchar(191)` [S24].
 
 **Виправлення.** Перелічувані типи (Prisma `enum` → PostgreSQL `ENUM`, MySQL `ENUM`, MongoDB `$jsonSchema.enum`):
+
 ```sql
 CREATE TYPE environment_status AS ENUM ('active','suspended','deleting');
 CREATE TYPE membership_role    AS ENUM ('env_admin','env_viewer');
 CREATE TYPE endpoint_status    AS ENUM ('active','disabled');
 CREATE TYPE task_state         AS ENUM ('pending','scheduled','in_flight','parked','succeeded','dlq');
 ```
+
 `ENUM` займає 4 Б у PostgreSQL; для `delivery_tasks` (1,3·10⁹ рядків за 30 діб) це менше за рядкове подання `'in_flight'`.
 
 **Вимоги:** ADR-001 P1–P7, SRS-FUN-12.
@@ -576,6 +634,7 @@ CREATE TYPE task_state         AS ENUM ('pending','scheduled','in_flight','parke
 **Проблема.** Діапазони, задані SRS (тайм-аут 1–30 с — SRS-FUN-03.1; Bulkhead 1–100 — SRS-FUN-04.1; R > 0, B ≥ 1 — SRS-FUN-05.1; вага DRR > 0 — SRS-FUN-05.3), перевіряються лише валідацією API. Одиниці (`timeout` — с чи мс; `rate_limit` — за секунду чи хвилину) не визначені.
 
 **Виправлення.**
+
 ```sql
   timeout_s        smallint NOT NULL DEFAULT 15 CHECK (timeout_s BETWEEN 1 AND 30),
   max_concurrency  smallint NOT NULL DEFAULT 10 CHECK (max_concurrency BETWEEN 1 AND 100),
@@ -584,6 +643,7 @@ CREATE TYPE task_state         AS ENUM ('pending','scheduled','in_flight','parke
   ingest_burst      integer  NOT NULL DEFAULT 200 CHECK (ingest_burst >= 1),
   drr_weight        smallint NOT NULL DEFAULT 1   CHECK (drr_weight BETWEEN 1 AND 1000)
 ```
+
 Prisma Migrate не генерує `CHECK` [S27]; обмеження додаються в SQL міграції.
 
 **Вимоги:** SRS-FUN-03.1, SRS-FUN-04.1, SRS-FUN-05.1–05.3, розділ 7.1.
@@ -595,7 +655,7 @@ Prisma Migrate не генерує `CHECK` [S27]; обмеження додаю�
 **Проблема і рішення за атрибутами.**
 
 | Атрибут | Рішення | Обґрунтування |
-|---|---|---|
+| --- | --- | --- |
 | `events.payload` | **`text`** + `CHECK (octet_length(payload) <= 262144)` | `jsonb` не зберігає пробілів, порядку ключів і дублікатів ключів [S5]; тіло, що надсилається отримувачу, відрізнялося б від прийнятого. Фільтр підписки обчислюється у воркері (`FilterEvaluator`, L3), запитів до вмісту payload у СУБД немає. Однакове непрозоре подання в трьох СУБД усуває вплив розбору JSON на порівняння СУБД (SRS-RQ-02). Синтаксис JSON перевіряє API (SRS-FUN-01.2) |
 | `event_type_versions.json_schema` | `jsonb` + `CHECK (jsonb_typeof(json_schema) = 'object')` | структурована перевірка документа схеми; таблиця керування |
 | `subscriptions.filter` | `jsonb` + `CHECK (jsonb_typeof(filter) = 'object')` | декларативний предикат (L3, «ліміт глибини»); читається кешем `SubscriptionCache` |
@@ -614,7 +674,7 @@ Payload 1 КБ (ПН-1) зберігається в рядку без TOAST: в�
 **Виправлення.** Індекси за шляхами доступу:
 
 | № | Шлях доступу | Вимога / компонент | Індекс | Тип |
-|---|---|---|---|---|
+| --- | --- | --- | --- | --- |
 | 1 | Автентифікація за хешем API-ключа | SRS-NFR-SEC-01 | `api_keys UNIQUE (key_hash)` | B-tree, унікальний |
 | 2 | Перевірка ключа ідемпотентності | SRS-FUN-01.4 | `idempotency_keys PK (environment_id, idempotency_key)` | B-tree |
 | 3 | Очищення прострочених ключів | SRS-FUN-01.4 | `idempotency_keys (expires_at)` | B-tree |
@@ -645,6 +705,7 @@ PostgreSQL 18 виконує skip scan у багатоатрибутних B-tre
 **Проблема.** SRS-NFR-SEC-08 обмежує строк зберігання payload і спроб 30 добами. За ПН-1 це ≈ 4,3·10⁷ рядків на добу в кожній із таблиць `events`, `delivery_tasks`, `delivery_attempts` (розділ 5). Вилучення `DELETE … WHERE created_at < now() − 30 d` створює 1,3·10⁸ мертвих версій рядків на добу, відповідний обсяг WAL і роздування індексів.
 
 **Виправлення.**
+
 - `events` — `PARTITION BY RANGE (created_at)`; `delivery_tasks`, `delivery_attempts` — `PARTITION BY RANGE (event_created_at)`; партиція — 1 доба. Однакові межі партицій трьох таблиць дають змогу відокремлювати день D однією послідовністю `DETACH` + `DROP` (E2-09).
 - Кількість партицій: 30 + 1 поточна + 7 наперед ≈ 38 на таблицю; планувальник обробляє ієрархії до кількох тисяч партицій за умови відсікання [S2].
 - PK і UNIQUE містять ключ партиції [S2].
@@ -662,12 +723,14 @@ PostgreSQL 18 виконує skip scan у багатоатрибутних B-tre
 **Проблема.** Після партиціонування `delivery_tasks` за `event_created_at` захоплення P4 лише за `id` не відсікає партиції: запит перевіряє PK у кожній із ≈ 31 партицій. ADR-001 оцінює потік повторів до 2·10³ операцій/с, тобто до 6·10⁴ індексних перевірок/с замість 2·10³. Той самий ефект — для `POST /v1/dlq/{task_id}/replay`.
 
 **Виправлення.** Елемент індексу розкладу містить ключ партиції: `"{task_id}:{n}:{event_created_at_ms}"`. Повідомлення `tasks` містить `event_created_at`. Захоплення:
+
 ```sql
 UPDATE delivery_tasks
    SET state = 'in_flight', lease_until = now() + interval '30 seconds', updated_at = now()
  WHERE id = $1 AND event_created_at = $2
    AND state = 'scheduled' AND attempt = $3 AND next_attempt_at <= now();
 ```
+
 Тест T5: план містить одну партицію і `Index Scan using delivery_tasks_p20261202_pkey`. Зміна формату елемента індексу розкладу — поправка до ADR-001 (P1, P2, P6).
 
 **Вимоги:** ADR-001 P1–P6, SRS-FUN-03.6.
@@ -679,6 +742,7 @@ UPDATE delivery_tasks
 **Проблема.** HOT-оновлення можливе, лише якщо оновлення не змінює атрибутів, на які посилаються індекси (крім підсумовуючих, BRIN) [S4]. Атрибут `state` входить до предикатів часткових індексів 9–13. Документація прямо не зазначає, чи враховуються атрибути предикатів; вимірювання T11: 5 000 оновлень `state` → 0 HOT-оновлень; 5 000 оновлень лише `updated_at` → 1 308 HOT-оновлень (fillfactor 80). Кожен перехід стану створює нові записи в обох повних індексах (PK і `uq_delivery_tasks_route`). За ПН-1 завдання проходить 2 оновлення (`pending → in_flight → succeeded`): ≈ 10³ UPDATE/с і ≈ 2·10³ нових записів індексів/с понад вставки.
 
 **Виправлення.**
+
 - Не додавати індексів на `delivery_tasks` понад перелік E3-09.
 - `fillfactor = 90` для партицій `delivery_tasks` (HOT для оновлень, що не змінюють стан, — оренда, `updated_at`).
 - Контроль у кампанії: `pg_stat_user_tables.n_tup_hot_upd / n_tup_upd`, розмір індексів партицій.
@@ -693,6 +757,7 @@ UPDATE delivery_tasks
 **Проблема.** Вибірка непублікованих записів за `boolean` без індексу; UUID не задає порядку; кожна подія — INSERT, UPDATE і DELETE. Мертві версії на початку індексу сповільнюють вибірку `ORDER BY … LIMIT N` до проходу автоочищення.
 
 **Виправлення.**
+
 ```sql
 CREATE TABLE outbox (
   id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -710,6 +775,7 @@ SELECT id, event_id, environment_id, event_created_at, traceparent
 DELETE FROM outbox WHERE id = ANY ($1);
 COMMIT;
 ```
+
 Тест T14: вибірка зі `SKIP LOCKED` і вилучення пакета виконуються. `outbox_backlog` (розділ 7.2) — кількість рядків таблиці. Транзакція утримується на час публікації пакета; тайм-аут брокера 5 с (розділ 7.1) обмежує її тривалість. Порядок `id` збігається з порядком фіксації лише наближено; порядок доставки для `ordered = true` забезпечується `ordering_seq` (E4-05), а не порядком outbox.
 
 **Вимоги:** SRS-FUN-02.1–02.2, SRS-NFR-REL-12, SRS-NFR-PERF-04, SRS-NFR-OBS-01.
@@ -717,13 +783,14 @@ COMMIT;
 ### E3-14 · Н · Типи індексів, не застосовні до моделі
 
 | Тип | Висновок |
-|---|---|
+| --- | --- |
 | Hash | Не застосовується: усі рівності з вимогою унікальності, а унікальним може бути лише B-tree [S7] |
 | GIN (`jsonb_ops`, `jsonb_path_ops` [S5]) | Не застосовується: запитів за вмістом `payload`, `filter`, `diff` у СУБД немає; GIN на таблиці з 500 вставками/с збільшує вартість запису |
 | BRIN | Допустимий лише для `audit_log.created_at` у межах місячної партиції (вставки в порядку часу); для `events` відсікання партицій уже обмежує діапазон |
 | Векторні HNSW / IVF | Не застосовуються: у моделі немає векторних атрибутів |
 
 ---
+
 ## 4. Аналіз прогалин (E4)
 
 ### E4-01 · К · `environment_id` відсутній у чотирьох таблицях; політики RLS не визначені
@@ -733,6 +800,7 @@ COMMIT;
 **Проблема.** SRS-NFR-SEC-11 вимагає для PostgreSQL Row-Level Security. Політика за атрибутом іншої таблиці потребує підзапиту в предикаті кожного рядка; для `delivery_attempts` (4,3·10⁷ рядків/добу) це з'єднання з `delivery_tasks` у кожному запиті. Власник таблиці за замовчуванням обходить RLS, якщо не задано `FORCE ROW LEVEL SECURITY`; ролі з `BYPASSRLS` обходять RLS завжди; без політики діє заборона за замовчуванням [S3].
 
 **Виправлення.**
+
 ```sql
 CREATE FUNCTION app_env() RETURNS uuid LANGUAGE sql STABLE
   AS $$ SELECT NULLIF(current_setting('app.environment_id', true), '')::uuid $$;
@@ -743,7 +811,9 @@ CREATE POLICY env_isolation ON delivery_attempts
   USING (environment_id = app_env()) WITH CHECK (environment_id = app_env());
 -- environments: USING (id = app_env())
 ```
+
 Умови застосування:
+
 - контекст задається в кожній транзакції `SELECT set_config('app.environment_id', $1, true)` (дія до кінця транзакції; сумісно з пулом з'єднань). У Prisma — перший оператор інтерактивної транзакції або розширення клієнта;
 - `NULLIF(…, '')`: після завершення транзакції з `set_config(…, true)` параметр сесії може залишитися визначеним із порожнім значенням [НП]; без `NULLIF` приведення `''::uuid` завершується помилкою замість заборони;
 - роль застосунку без `BYPASSRLS` і без прав власника; DDL виконує окрема роль міграцій;
@@ -761,12 +831,14 @@ CREATE POLICY env_isolation ON delivery_attempts
 **Фрагмент.** `DELIVERY_TASKS { varchar state; int attempt; timestamp next_attempt_at; text last_error }`
 
 **Проблема.**
+
 1. ADR-001 P5: «прострочені оренди `in_flight` — повернення в `scheduled`». Атрибута строку оренди немає; P5 нереалізовний; завдання, захоплене воркером, що відмовив, залишається в `in_flight` без терміну. Інваріант 8.2 (SRS-NFR-REL-01) порушується.
 2. Множина станів не визначена (ADR-001: `scheduled`, `in_flight`, `parked`; SRS: термінальні стани «успіх» і «DLQ»).
 3. DLQ зберігається в СУБД (SRS, розділ 2.1), але атрибутів DLQ (момент, причина) немає: метрика `dlq_depth`, правило Alertmanager «зростання DLQ» (SRS-NFR-OBS-01), replay (SRS-FUN-03.6) і строк зберігання DLQ (SRS-NFR-SEC-08) не мають носія.
 4. Узгодженість стану та атрибутів не контролюється (`scheduled` без `next_attempt_at`).
 
 **Виправлення.**
+
 ```sql
 CREATE TYPE task_state AS ENUM ('pending','scheduled','in_flight','parked','succeeded','dlq');
 CREATE TYPE dlq_reason AS ENUM ('max_attempts','permanent_failure','endpoint_disabled');
@@ -781,6 +853,7 @@ CREATE TYPE dlq_reason AS ENUM ('max_attempts','permanent_failure','endpoint_dis
   CHECK ((state = 'dlq') = (dlq_at IS NOT NULL AND dlq_reason IS NOT NULL)),
   CHECK ((state = 'succeeded') = (completed_at IS NOT NULL))
 ```
+
 Діаграма станів: `pending → in_flight → {succeeded | scheduled | parked | dlq}`; `scheduled → in_flight`; `parked → scheduled`; `dlq → pending` (replay). Тест T6: перехід у `dlq` без причини відхиляється.
 
 **Вимоги:** ADR-001 P1–P7, SRS-FUN-03.5–03.6, SRS-FUN-06.4, SRS-NFR-REL-01, SRS-NFR-REL-10, SRS-NFR-OBS-01.
@@ -790,11 +863,13 @@ CREATE TYPE dlq_reason AS ENUM ('max_attempts','permanent_failure','endpoint_dis
 **Фрагмент.** `EVENTS { ...; varchar idempotency_key; ... }`
 
 **Проблема.**
+
 1. SRS-FUN-01.4–01.5 вимагають порівняння SHA-256 тіла (повтор → та сама відповідь; інший хеш → 422; незавершена обробка → 409). Хешу тіла в схемі немає.
 2. Вікно 24 год: після нього ключ використовується повторно (RTM, SRS-FUN-01.4–01.5). Унікальне обмеження в `events` блокувало б ключ на весь строк зберігання (30 діб); у партиціонованій `events` глобальна унікальність ключа без `created_at` неможлива [S2].
 3. Унікальність `(environment_id, idempotency_key)` не задана (E2-03).
 
 **Виправлення.** Окрема таблиця з вікном дії; запис ключа — у тій самій транзакції, що й подія та outbox (SRS-FUN-01.6):
+
 ```sql
 CREATE TABLE idempotency_keys (
   environment_id   uuid NOT NULL,
@@ -818,6 +893,7 @@ ON CONFLICT (environment_id, idempotency_key) DO UPDATE
  WHERE k.expires_at <= now()
 RETURNING event_id;
 ```
+
 Семантика: повернуто рядок — ключ захоплено, далі вставка події й outbox; 0 рядків — ключ активний: читання наявного рядка, порівняння `request_sha256` (збіг — відповідь 202 з наявним `event_id`; розбіжність — 422). Паралельний запит із тим самим ключем очікує на блокуванні унікального індексу до фіксації першої транзакції; перевищення `lock_timeout` — відповідь 409. Відкладений FK дає змогу вставити ключ до події. Тест T14: перша вставка повертає `event_id`, повторна в межах 24 год — 0 рядків.
 
 **Вимоги:** SRS-FUN-01.4–01.6.
@@ -839,11 +915,13 @@ RETURNING event_id;
 **Проблема.** SRS-FUN-02.5 оперує «порядковим номером» події для endpoint-а з `ordered = true`. Атрибута немає. Глобальна послідовність (`IDENTITY`) не відповідає порядку фіксації транзакцій: номер N+1 може стати видимим раніше за N, тому перевірка «попереднє завдання термінальне» пропускає ще не створене завдання.
 
 **Виправлення.** Номер призначається в транзакції маршрутизації з лічильника endpoint-а; блокування рядка лічильника серіалізує призначення для одного endpoint-а, і порядок номерів збігається з порядком фіксації:
+
 ```sql
 UPDATE endpoint_state SET next_ordering_seq = next_ordering_seq + 1
  WHERE endpoint_id = $1 RETURNING next_ordering_seq - 1 AS ordering_seq;   -- лише для ordered = true
 -- delivery_tasks.ordering_seq bigint; індекс 12 (E3-09)
 ```
+
 Блокування стосується лише endpoint-ів з `ordered = true`; маршрутизацію одного endpoint-а виконує одна репліка (ключ `endpoint_id`, L3).
 
 **Вимоги:** SRS-FUN-02.5.
@@ -855,6 +933,7 @@ UPDATE endpoint_state SET next_ordering_seq = next_ordering_seq + 1
 **Проблема.** SRS-FUN-03.5 обмежує 8 спроб, SRS-FUN-03.6 повертає завдання з DLQ з тим самим `webhook-id`. Скидання `attempt` у 0 під час replay: (а) спричиняє конфлікт номерів спроб у журналі; (б) номер спроби перестає однозначно ідентифікувати заплановану спробу: застарілі елементи індексу розкладу `{task_id}:{n}` знову відповідають умові P4 (`attempt = n`), і від передчасного захоплення захищає лише умова `next_attempt_at <= now()`.
 
 **Виправлення.**
+
 - `attempt` — монотонний за весь життєвий цикл завдання (fencing-токен P1/P4, номер у PK журналу спроб), не скидається;
 - `run smallint` — номер replay (0 — первинна доставка);
 - `run_attempt smallint CHECK (run_attempt BETWEEN 0 AND 8)` — лічильник для правила DLQ, скидається під час replay;
@@ -869,6 +948,7 @@ UPDATE endpoint_state SET next_ordering_seq = next_ordering_seq + 1
 **Проблема.** Без носія даних залишаються: паркування endpoint-а і час переходу в Half-Open (ADR-001 P7); правило вимкнення «72 год без успіху за ≥ 10 спроб» (SRS-FUN-06.3); сповіщення протягом 5 хв (SRS-FUN-06.4) і його повтор до 24 год (SRS-NFR-REL-15); причина і момент вимкнення (`disabled`, у т. ч. за кодом 410 — SRS-FUN-03.3). Розміщення часто змінюваного стану в `endpoints` змінює рядок конфігурації і примушує інвалідацію кешу маршрутизації (SRS-NFR-PERF-07).
 
 **Виправлення.**
+
 ```sql
 -- endpoints: стан конфігурації
   status endpoint_status NOT NULL DEFAULT 'active', disabled_at timestamptz,
@@ -886,6 +966,7 @@ CREATE TABLE endpoint_state (
   CHECK ((parked_at IS NULL) = (park_reason IS NULL)),
   CHECK (resume_at IS NULL OR parked_at IS NOT NULL));
 ```
+
 Правило 72 год: CronJob вибирає endpoint-и з `last_success_at < now() − 72 h` і для них рахує спроби індексом 14 (E3-09). Стан Circuit Breaker, Bulkhead і DRR залишається в пам'яті репліки (L3, «Спорідненість стану»).
 
 **Вимоги:** SRS-FUN-03.3, SRS-FUN-04.3–04.4, SRS-FUN-06.3–06.4, SRS-NFR-REL-15, ADR-001 P7.
@@ -897,6 +978,7 @@ CREATE TABLE endpoint_state (
 **Проблема.** SRS-FUN-12 вимагає задавати для середовища клієнта ліміти SRS-NFR-SEC-18 (endpoint-и ≤ 100, підписки ≤ 1 000, API керування ≤ 10 запитів/с); атрибутів немає. SRS-NFR-PERF-07 оперує «новою версією конфігурації» маршрутизації; лічильника версії немає. Призупинення (SRS-FUN-12) не має моменту; стабільного ідентифікатора для URL і логів (окрім UUID) немає.
 
 **Виправлення.**
+
 ```sql
   slug text NOT NULL UNIQUE CHECK (slug ~ '^[a-z0-9][a-z0-9-]{2,62}$'),
   max_endpoints     smallint NOT NULL DEFAULT 100  CHECK (max_endpoints BETWEEN 1 AND 100),
@@ -906,6 +988,7 @@ CREATE TABLE endpoint_state (
   suspended_at timestamptz,
   CHECK ((status = 'suspended') = (suspended_at IS NOT NULL))
 ```
+
 `routing_config_version` передається в повідомленні каналу інвалідації; `SubscriptionCache` порівнює версію замість безумовного скидання.
 
 **Вимоги:** SRS-FUN-12, SRS-NFR-SEC-18, SRS-NFR-PERF-07.
@@ -915,6 +998,7 @@ CREATE TABLE endpoint_state (
 **Фрагмент.** `AUDIT_LOG { uuid id PK; uuid environment_id FK; varchar actor; varchar action; text details; timestamp created_at }`; `ENVIRONMENTS ||--o{ AUDIT_LOG : records`
 
 **Проблема.**
+
 1. SRS-NFR-SEC-10 вимагає ідентифікатора об'єкта і різниці змін; атрибутів `object_type`, `object_id`, `diff` немає.
 2. `actor varchar` не розрізняє користувача, API-ключ і систему (CronJob, воркер).
 3. Обов'язковий FK на середовище клієнта: дії оператора платформи без середовища (створення середовища) не записуються; вилучення середовища вилучає записи (E2-07).
@@ -923,6 +1007,7 @@ CREATE TABLE endpoint_state (
 6. Зміни стану, що потребують аудиту: вимкнення endpoint-а системою (SRS-FUN-06.3), результат сповіщення (SRS-NFR-REL-15), replay (SRS-FUN-03.6), ротація секрету, відкликання ключа.
 
 **Виправлення.**
+
 ```sql
 CREATE TYPE actor_type AS ENUM ('user','api_key','system');
 CREATE TABLE audit_log (
@@ -937,6 +1022,7 @@ CREATE TABLE audit_log (
 ) PARTITION BY RANGE (created_at);
 GRANT SELECT, INSERT ON audit_log TO webhook_app;   -- без UPDATE, DELETE
 ```
+
 Тест T9: `UPDATE` і `DELETE` від ролі застосунку → `permission denied for table audit_log`. Переходи станів завдань доставки в журнал аудиту не записуються: за ПН-1 це ≥ 10³ записів/с; їх фіксують `delivery_attempts` і атрибути `dlq_at`, `dlq_reason`, `completed_at`.
 
 **Вимоги:** SRS-NFR-SEC-10, SRS-NFR-SEC-19, SRS-NFR-REL-15, SRS-FUN-03.6, SRS-FUN-06.3.
@@ -956,6 +1042,7 @@ GRANT SELECT, INSERT ON audit_log TO webhook_app;   -- без UPDATE, DELETE
 **Фрагмент.** Атрибутів м'якого вилучення і стирання немає; `API_KEYS.revoked boolean`.
 
 **Проблема.**
+
 1. Endpoint, вилучений фізично, залишає завдання і записи спроб без батьківського рядка або блокує вилучення (E2-07); журнал спроб за 30 діб посилається на endpoint.
 2. SRS-FUN-11 вимагає архівування типу події; SRS-FUN-12 — вилучення середовища клієнта; SRS-FUN-09 — відкликання ключа з відхиленням ≤ 30 с; момент відкликання для аудиту не зберігається.
 3. SRS-NFR-SEC-09 вимагає стирання за `event_id` ≤ 30 діб. Фізичне вилучення події порушує звірку інваріанта 8.2 (подія з відповіддю 202 без завдання).
@@ -963,7 +1050,7 @@ GRANT SELECT, INSERT ON audit_log TO webhook_app;   -- без UPDATE, DELETE
 **Виправлення.**
 
 | Сутність | Атрибут | Семантика |
-|---|---|---|
+| --- | --- | --- |
 | environments | `deleted_at`, `status = 'deleting'` | м'яке вилучення; фізичне — фоновим завданням після строку зберігання |
 | endpoints, subscriptions | `deleted_at` | м'яке вилучення; часткові унікальні індекси `WHERE deleted_at IS NULL` |
 | event_types | `archived_at`; event_type_versions: `deprecated_at` | архівування за SRS-FUN-11 |
@@ -983,6 +1070,7 @@ GRANT SELECT, INSERT ON audit_log TO webhook_app;   -- без UPDATE, DELETE
 **Проблема.** Портал і REST API керування змінюють ті самі endpoint-и й підписки (SRS-FUN-06.1); одночасні зміни перезаписують одна одну без виявлення.
 
 **Виправлення.**
+
 - `version integer NOT NULL DEFAULT 1` в `environments`, `memberships`, `event_types`, `endpoints`, `subscriptions`; оновлення `UPDATE … SET …, version = version + 1 WHERE id = $1 AND version = $2`; 0 змінених рядків — відповідь 409 (або 412 за `If-Match`);
 - для `delivery_tasks` окремий атрибут версії не вводиться: роль fencing-токена виконує пара `(state, attempt)` в умові захоплення P4 (ADR-001). Переходи без збільшення `attempt` (паркування, відкладення за лімітом частоти) захищені умовою `next_attempt_at <= now()` і станом `scheduled`: повторне захоплення того самого `(task_id, n)` неможливе, доки завдання в `in_flight`.
 
@@ -1005,12 +1093,13 @@ GRANT SELECT, INSERT ON audit_log TO webhook_app;   -- без UPDATE, DELETE
 - `delivery_tasks.lease_owner text` (ім'я pod-а) — діагностика оренди P5; не обов'язковий.
 
 ---
+
 ## 5. Оцінка обсягів за ПН-1 і вплив на індекси та партиціонування
 
 **Вихідні дані.** λ = 500 подій/с; 1 підписка на подію → 500 завдань/с; частка повторів за ПН-1 — 0 (ADR-001) → 500 спроб/с. N_доба = 500 × 86 400 = 4,32·10⁷ рядків на добу на таблицю; за 30 діб — 1,296·10⁹. Розміри рядків і індексів виміряно на PostgreSQL 16.15 (T12; 5 000 рядків, payload 1 000 символів, ідентифікатори — UUIDv4 через шим); для індексу `(endpoint_id, started_at)` значення розраховане (у тестових даних усі `started_at` однакові, що спотворює дедуплікацію). ГБ — десяткові.
 
 | Таблиця | Рядків/добу | Б/рядок heap | Heap, ГБ/добу | Індекси, Б/рядок | Індекси, ГБ/добу | 30 діб, ГБ | Наслідок для індексів і партиціонування |
-|---|---|---|---|---|---|---|---|
+| --- | --- | --- | --- | --- | --- | --- | --- |
 | events | 4,32·10⁷ | 1 171 (вимір) | 50,6 | PK 62 (вимір) | 2,7 | ≈ 1 600 | Добові партиції за `created_at`; єдиний індекс — PK; GIN за payload не створюється (E3-14) |
 | delivery_tasks | 4,32·10⁷ | 187 (вимір, fillfactor 80) | 8,1 | PK 44; `uq_route` 80; часткові ≈ 0 (вимір) | 5,4 | ≈ 400 + роздування від не-HOT оновлень | Добові партиції за `event_created_at`; два повні індекси; решта — часткові за станом (E3-09, E3-12) |
 | delivery_attempts | 4,32·10⁷ | 126 (вимір, без тіла відповіді) | 5,4 | PK 97 (вимір); `(endpoint_id, started_at)` ≈ 40 (розрах.) | 5,9 | ≈ 340 | Добові партиції за `event_created_at`; лише вставки → fillfactor 100. За тіла відповіді 1 КБ heap — ≈ 50 ГБ/добу |
@@ -1035,7 +1124,7 @@ GRANT SELECT, INSERT ON audit_log TO webhook_app;   -- без UPDATE, DELETE
 ### 6.1. Засоби, що не переносяться 1:1
 
 | Засіб PostgreSQL 18 | MySQL 8.4 (InnoDB, Prisma ORM 7) | MongoDB 8.0 replica set (нативний драйвер) |
-|---|---|---|
+| --- | --- | --- |
 | **Row-Level Security** (SRS-NFR-SEC-11) | Відсутня. Подання не можуть посилатися на системні та користувацькі змінні [S15], тому фільтрувальне подання за змінною сесії неможливе. Ізоляція — обов'язковий параметр `environmentId` у портах репозиторію і контрактні тести SRS-NFR-MNT-01 | Відсутня [НП]. Ізоляція — фільтр `environment_id` в адаптері; складені індекси з префіксом `environment_id` |
 | **Складені FK** (E2-01, E2-02) | Підтримуються для непартиціонованих таблиць. Партиціоновані InnoDB-таблиці не підтримують FK ні як дочірні, ні як батьківські [S11] | FK відсутні [НП]; цілісність — в адаптері та SQL/aggregation-скрипті звірки інваріанта 8.2 |
 | **Частинні індекси** (E3-09) | Відсутні: синтаксис `CREATE INDEX` не має `WHERE` [S9]; Prisma `where` для MySQL не підтримується [S26]. Заміна — складений індекс `(state, environment_id, next_attempt_at)` або функціональний індекс `((CASE WHEN state = 'scheduled' THEN next_attempt_at END))` [S9]; розмір індексу при цьому не зменшується, оскільки InnoDB індексує NULL [НП]. Частковий UNIQUE (`WHERE deleted_at IS NULL`) — згенерований стовпець `IF(deleted_at IS NULL, 1, NULL)` у складі UNIQUE (кілька NULL допускаються [НП]) | Підтримуються: `partialFilterExpression` з `$eq`, `$exists: true`, `$gt/$gte/$lt/$lte`, `$type`, `$and`, `$or`, `$in` [S19]; частковий унікальний індекс діє лише для документів, що відповідають фільтру [S19]. Запит має містити вираз фільтра, інакше індекс не використовується [S19] |
@@ -1059,6 +1148,7 @@ GRANT SELECT, INSERT ON audit_log TO webhook_app;   -- без UPDATE, DELETE
 - Типи атрибутів: `@db.Uuid`, `@db.Timestamptz(6)` [S24]; `Json` відображається в PostgreSQL на `jsonb` [S23].
 
 ---
+
 ## 7. Цільова схема v2
 
 ### 7.1. ERD v2 (Mermaid)
@@ -1670,7 +1760,7 @@ COMMIT;
 ## 8. Джерела
 
 | ID | Джерело | Використано для |
-|---|---|---|
+| --- | --- | --- |
 | S1 | [PostgreSQL 18 Released (2025-09-25)](https://www.postgresql.org/about/news/postgresql-18-released-3142/) | `uuidv7()`, skip scan у B-tree, віртуальні згенеровані стовпці |
 | S2 | [PostgreSQL 18: Table Partitioning](https://www.postgresql.org/docs/18/ddl-partitioning.html) | ключ партиції в PK/UNIQUE, `DETACH PARTITION`, відсікання, кількість партицій |
 | S3 | [PostgreSQL 18: Row Security Policies](https://www.postgresql.org/docs/18/ddl-rowsecurity.html) | `FORCE ROW LEVEL SECURITY`, `BYPASSRLS`, default deny, обхід RLS перевірками цілісності |
@@ -1709,7 +1799,7 @@ COMMIT;
 ### 9.1. Кількість за пунктами і критичністю
 
 | Пункт | К | В | С | Н | Усього |
-|---|---|---|---|---|---|
+| --- | --- | --- | --- | --- | --- |
 | E1. Нормалізація та консистентність | 0 | 2 | 5 | 0 | 7 |
 | E2. Цілісність і зв'язки | 3 | 2 | 5 | 0 | 10 |
 | E3. Типи, продуктивність, індекси | 2 | 5 | 6 | 1 | 14 |
@@ -1719,7 +1809,7 @@ COMMIT;
 ### 9.2. Перелік зауважень
 
 | ID | К-ть | Зауваження | Основні вимоги |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | E1-01 | В | Відсутня сутність користувача; `user_email` як ідентифікатор | SRS-FUN-06.4, SRS-NFR-SEC-12 |
 | E1-02 | С | Неатомарне поле `scopes` (1NF) | SRS-NFR-SEC-01 |
 | E1-03 | В | Тип і версія схеми в одній сутності; подія без версії | SRS-FUN-01.2–01.3, SRS-FUN-11 |
@@ -1769,7 +1859,7 @@ COMMIT;
 ### 9.3. Зміни в суміжних артефактах
 
 | Артефакт | Зміна | Підстава |
-|---|---|---|
+| --- | --- | --- |
 | ADR-001 | Формат елемента індексу розкладу `{task_id}:{n}:{event_created_at_ms}` (P1, P2, P6) | E3-11 |
 | ADR-001 | `attempt` монотонний; replay — `run`, `run_attempt` | E4-06 |
 | C4 L3 | Порт `IdGenerator` поряд із `Clock · Random` | E3-01 |
@@ -1792,7 +1882,7 @@ COMMIT;
 Логічний розділ платформи з власними endpoint-ами, підписками, секретами, типами подій і квотами. Група: керування. Первинний ключ: `id`. RLS: `id = app_env()`. Вимоги: SRS-FUN-05.1–05.3, SRS-FUN-12, SRS-NFR-SEC-18, SRS-NFR-PERF-07.
 
 | Поле | Тип | Обмеження | Опис |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | `id` | uuid | PK | Ідентифікатор середовища клієнта |
 | `slug` | text | NOT NULL, UNIQUE, `^[a-z0-9][a-z0-9-]{2,62}$` | Стабільне коротке ім'я для URL і журналів |
 | `name` | text | NOT NULL, 1–200 символів | Назва для порталу |
@@ -1814,7 +1904,7 @@ COMMIT;
 Суб'єкт, автентифікований провайдером ідентичності OIDC. Група: керування. PK: `id`; альтернативний ключ: `(oidc_issuer, oidc_subject)`. RLS: не застосовується (глобальна сутність; доступ — через членство). Вимоги: SRS-NFR-SEC-12, SRS-FUN-06.4.
 
 | Поле | Тип | Обмеження | Опис |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | `id` | uuid | PK | Ідентифікатор користувача |
 | `oidc_issuer` | text | NOT NULL, UNIQUE разом з `oidc_subject` | Значення `iss` токена |
 | `oidc_subject` | text | NOT NULL | Значення `sub` токена — незмінний ідентифікатор суб'єкта |
@@ -1828,7 +1918,7 @@ COMMIT;
 Асоціативна сутність зв'язку M:N між `users` і `environments` з роллю RBAC. Група: керування. PK: `(environment_id, user_id)`. RLS: за `environment_id`. Вимоги: розділ 2.3, SRS-FUN-06.4.
 
 | Поле | Тип | Обмеження | Опис |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | `environment_id` | uuid | PK, FK → environments, ON DELETE CASCADE | Середовище клієнта |
 | `user_id` | uuid | PK, FK → users, ON DELETE CASCADE | Користувач |
 | `role` | membership_role | NOT NULL, `env_admin` \| `env_viewer` | Роль у середовищі клієнта |
@@ -1840,7 +1930,7 @@ COMMIT;
 Облікові дані машинного доступу: ключ виробника подій (належить середовищу клієнта) або ключ оператора платформи (без середовища). Значення ключа не зберігається. Група: керування. PK: `id`; альтернативний ключ: `key_hash`. RLS: за `environment_id` без `FORCE`; автентифікація — функцією `resolve_api_key(bytea)` (`SECURITY DEFINER`). Вимоги: розділ 2.3, SRS-FUN-09, SRS-NFR-SEC-01.
 
 | Поле | Тип | Обмеження | Опис |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | `id` | uuid | PK | Ідентифікатор ключа |
 | `environment_id` | uuid | FK → environments; NULL ⇔ `kind = 'platform_operator'` | Середовище клієнта ключа виробника |
 | `kind` | api_key_kind | NOT NULL, `producer` \| `platform_operator` | Тип ключа |
@@ -1859,7 +1949,7 @@ COMMIT;
 Зареєстроване значення поля `type` події в межах середовища клієнта. Група: керування. PK: `id`; альтернативні ключі: `(environment_id, name)`, `(id, environment_id)` — ціль складених FK. RLS: за `environment_id`. Вимоги: SRS-FUN-01.3, SRS-FUN-02.3, SRS-FUN-11.
 
 | Поле | Тип | Обмеження | Опис |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | `id` | uuid | PK | Ідентифікатор типу |
 | `environment_id` | uuid | NOT NULL, FK → environments, ON DELETE CASCADE | Середовище клієнта |
 | `name` | text | NOT NULL, `^[a-z0-9][a-z0-9_.-]{0,99}$`; UNIQUE з `environment_id` | Назва типу (наприклад, `invoice.paid`) |
@@ -1873,7 +1963,7 @@ COMMIT;
 Незмінна версія JSON Schema (draft 2020-12), за якою валідується payload. Несумісна зміна створює нову версію. Група: керування. PK: `(event_type_id, schema_version)`; альтернативний ключ: `(environment_id, event_type_id, schema_version)` — ціль FK з `events`. RLS: за `environment_id`. Вимоги: SRS-FUN-01.2, SRS-FUN-11.
 
 | Поле | Тип | Обмеження | Опис |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | `environment_id` | uuid | NOT NULL; FK `(event_type_id, environment_id)` → event_types | Середовище клієнта |
 | `event_type_id` | uuid | PK, FK → event_types, ON DELETE CASCADE | Тип події |
 | `schema_version` | integer | PK, ≥ 1 | Номер версії |
@@ -1887,7 +1977,7 @@ COMMIT;
 Зареєстрована URL-адреса отримувача з параметрами доставки. Група: керування. PK: `id`; альтернативний ключ: `(id, environment_id)`. RLS: за `environment_id`. Вимоги: SRS-FUN-03.1, SRS-FUN-04.1, SRS-FUN-04.5, SRS-FUN-05.2, SRS-FUN-02.5, SRS-FUN-06.1, SRS-FUN-06.3, SRS-NFR-SEC-02, SRS-NFR-SEC-05.
 
 | Поле | Тип | Обмеження | Опис |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | `id` | uuid | PK | Ідентифікатор endpoint-а |
 | `environment_id` | uuid | NOT NULL, FK → environments, ON DELETE CASCADE | Середовище клієнта |
 | `url` | text | NOT NULL, ≤ 2048 символів, схема `http(s)` | Адреса отримувача; схема `http` у профілі `prod` відхиляється API (SRS-NFR-SEC-02); SSRF-перевірка — під час реєстрації і перед з'єднанням (SRS-NFR-SEC-05) |
@@ -1908,7 +1998,7 @@ COMMIT;
 Часто змінюваний стан endpoint-а, відокремлений від конфігурації (зв'язок 1:1). Носій даних порту `EndpointState` (L3). Група: керування. PK: `endpoint_id`. RLS: за `environment_id`. Вимоги: ADR-001 P7, SRS-FUN-02.5, SRS-FUN-04.3–04.4, SRS-FUN-06.3–06.4, SRS-NFR-REL-15.
 
 | Поле | Тип | Обмеження | Опис |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | `endpoint_id` | uuid | PK; FK `(endpoint_id, environment_id)` → endpoints, ON DELETE CASCADE | Endpoint |
 | `environment_id` | uuid | NOT NULL | Середовище клієнта |
 | `parked_at` | timestamptz | NULL ⇔ `park_reason` NULL | Момент паркування endpoint-а (P7) |
@@ -1925,7 +2015,7 @@ COMMIT;
 Правило, що зв'язує тип події та вираз фільтра з endpoint-ом. Група: керування. PK: `id`; частковий унікальний ключ: `(endpoint_id, event_type_id) WHERE deleted_at IS NULL`. RLS: за `environment_id`. Вимоги: SRS-FUN-02.3–02.4, SRS-FUN-06.1, SRS-NFR-SEC-18, SRS-NFR-PERF-07.
 
 | Поле | Тип | Обмеження | Опис |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | `id` | uuid | PK | Ідентифікатор підписки |
 | `environment_id` | uuid | NOT NULL | Середовище клієнта |
 | `endpoint_id` | uuid | NOT NULL; FK `(endpoint_id, environment_id)` → endpoints, ON DELETE CASCADE | Endpoint-одержувач |
@@ -1941,7 +2031,7 @@ COMMIT;
 Секрет HMAC-SHA256 за Standard Webhooks, збережений за схемою envelope encryption. Група: керування. PK: `id`; частковий унікальний ключ: один основний активний секрет на endpoint. RLS: за `environment_id`. Вимоги: SRS-DC-07, SRS-NFR-SEC-03, SRS-NFR-SEC-04, SRS-FUN-03.2, SRS-FUN-06.2, SRS-NFR-REL-14.
 
 | Поле | Тип | Обмеження | Опис |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | `id` | uuid | PK | Ідентифікатор секрету |
 | `environment_id` | uuid | NOT NULL | Середовище клієнта |
 | `endpoint_id` | uuid | NOT NULL; FK `(endpoint_id, environment_id)` → endpoints, ON DELETE CASCADE | Endpoint |
@@ -1961,7 +2051,7 @@ COMMIT;
 Прийнята подія системи-постачальника. Група: дані. PK: `(id, environment_id, created_at)`. Партиціонування: `RANGE (created_at)`, 1 доба. RLS: за `environment_id`. Обсяг: 4,32·10⁷ рядків/добу, ≈ 1 171 Б/рядок. Вимоги: SRS-FUN-01.1–01.7, SRS-NFR-PERF-02, SRS-NFR-SEC-08–09, інваріант 8.2.
 
 | Поле | Тип | Обмеження | Опис |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | `id` | uuid | PK | Ідентифікатор події (`event_id` відповіді 202) |
 | `environment_id` | uuid | PK; FK `(environment_id, event_type_id, schema_version)` → event_type_versions | Середовище клієнта (з облікових даних API-ключа) |
 | `created_at` | timestamptz | PK, ключ партиції | Момент прийому; основа `webhook_e2e_delivery_seconds` (SRS-NFR-PERF-02) |
@@ -1976,7 +2066,7 @@ COMMIT;
 Відображення `(середовище клієнта, Idempotency-Key)` на першу відповідь протягом 24 год. Група: дані (без партиціонування). PK: `(environment_id, idempotency_key)`. RLS: за `environment_id`. Обсяг: до 4,32·10⁷ рядків у вікні. Вимоги: SRS-FUN-01.4–01.6.
 
 | Поле | Тип | Обмеження | Опис |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | `environment_id` | uuid | PK | Середовище клієнта |
 | `idempotency_key` | text | PK, 1–255 символів | Значення заголовка `Idempotency-Key` |
 | `request_sha256` | bytea | NOT NULL, 32 Б | SHA-256 тіла першого запиту (SRS-FUN-01.5) |
@@ -1991,7 +2081,7 @@ COMMIT;
 Запис про подію, що очікує публікації в брокер. Створюється в транзакції прийому, вилучається після підтвердження брокера. Група: дані (без партиціонування). PK: `id`. RLS: за `environment_id`; ретранслятор — роль `outbox_relay` з політикою `USING (true)` і правами `SELECT, DELETE` на `outbox`, `SELECT` на `events`. Обсяг: сотні рядків у стаціонарному режимі. Вимоги: SRS-DC-03, SRS-FUN-01.6, SRS-FUN-02.1–02.2, SRS-FUN-07.4, SRS-NFR-PERF-04, SRS-NFR-REL-12, SRS-NFR-OBS-01.
 
 | Поле | Тип | Обмеження | Опис |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | `id` | bigint | PK, IDENTITY | Порядок вибірки ретранслятором |
 | `event_id` | uuid | NOT NULL; UNIQUE і FK `(event_id, environment_id, event_created_at)` → events | Подія |
 | `environment_id` | uuid | NOT NULL | Середовище клієнта |
@@ -2004,7 +2094,7 @@ COMMIT;
 Пара (подія, endpoint), що доставляється незалежно від інших пар; джерело істини стану й часу наступної спроби (SRS-NFR-REL-10, ADR-001). Записи в стані `dlq` утворюють DLQ завдань доставки. Група: дані. PK: `(id, event_created_at)`; альтернативний ключ: `(event_id, endpoint_id, environment_id, event_created_at)`. Партиціонування: `RANGE (event_created_at)`, 1 доба, fillfactor 90. RLS: за `environment_id`. Обсяг: 4,32·10⁷ рядків/добу, ≈ 187 Б/рядок. Вимоги: SRS-FUN-02.4–02.5, SRS-FUN-03.4–03.6, SRS-FUN-04.4, SRS-FUN-05.2, SRS-FUN-06.4, SRS-FUN-10, SRS-NFR-REL-01, SRS-NFR-REL-10, ADR-001 P1–P7.
 
 | Поле | Тип | Обмеження | Опис |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | `id` | uuid | PK | Ідентифікатор завдання; основа заголовка `webhook-id`, однакового для всіх спроб і replay (SRS-FUN-10, 03.6) |
 | `event_created_at` | timestamptz | PK, ключ партиції | Копія `events.created_at` |
 | `event_id` | uuid | NOT NULL; FK `(event_id, environment_id, event_created_at)` → events | Подія |
@@ -2029,7 +2119,7 @@ COMMIT;
 Незмінний запис про одну HTTP-спробу доставки завдання. Група: дані. PK: `(event_id, endpoint_id, event_created_at, attempt)`. Партиціонування: `RANGE (event_created_at)`, 1 доба. RLS: за `environment_id`. Обсяг: ≥ 4,32·10⁷ рядків/добу, ≈ 126 Б/рядок (без тіла відповіді). Подання `v_delivery_attempts` додає `task_id`. Вимоги: SRS-FUN-07.1–07.2, SRS-FUN-03.3, SRS-FUN-06.3, SRS-NFR-SEC-05, SRS-NFR-SEC-08.
 
 | Поле | Тип | Обмеження | Опис |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | `event_id` | uuid | PK; FK `(event_id, endpoint_id, environment_id, event_created_at)` → delivery_tasks | Подія |
 | `endpoint_id` | uuid | PK | Endpoint |
 | `environment_id` | uuid | NOT NULL | Середовище клієнта |
@@ -2048,7 +2138,7 @@ COMMIT;
 Незмінний журнал дій користувачів, API-ключів і системних процесів. Група: аудит. PK: `(id, created_at)`. Партиціонування: `RANGE (created_at)`, 1 місяць, строк ≥ 13 місяців. RLS: не застосовується; права ролі застосунку — лише `SELECT`, `INSERT`. Вимоги: SRS-NFR-SEC-10, SRS-NFR-SEC-19, SRS-NFR-REL-15.
 
 | Поле | Тип | Обмеження | Опис |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | `id` | uuid | PK | Ідентифікатор запису |
 | `created_at` | timestamptz | PK, ключ партиції | Момент дії |
 | `environment_id` | uuid | без FK; NULL — дія рівня платформи | Середовище клієнта |

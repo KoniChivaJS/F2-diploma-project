@@ -45,10 +45,10 @@ flowchart TB
   class receiver,smtp,kms,idp,s3 ext
 ```
 
-**Актори і зовнішні системи**
+#### Актори і зовнішні системи
 
 | Вузол | Тип C4 | Відповідальність | Трасування SRS |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | Система-постачальник подій | Person | Публікує доменні події через API прийому, автентифікується API-ключем ролі `producer` | [FUN-01.1](./srs.md#srs-fun-01-1)–01.7, [SEC-01](./srs.md#srs-nfr-sec-01) |
 | Адміністратор середовища клієнта | Person | Керує endpoint-ами, підписками, секретами, DLQ через портал (`env_admin`) | [FUN-06.1](./srs.md#srs-fun-06-1)–06.2, [FUN-03.6](./srs.md#srs-fun-03-6) |
 | Переглядач середовища клієнта | Person | Переглядає журнал спроб свого середовища (`env_viewer`) | [FUN-07.2](./srs.md#srs-fun-07-2) |
@@ -141,10 +141,10 @@ flowchart TB
   style extSys fill:transparent,stroke:#999999,stroke-dasharray:5 5
 ```
 
-**Контейнери платформи**
+#### Контейнери платформи
 
 | Контейнер | Технологія | Відповідальність | Трасування SRS |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | Вхідний контролер | Kubernetes Ingress controller | Термінація TLS 1.3; хост прийому пропускає лише `POST /v1/events`, хост порталу — лише BFF; API керування назовні не публікується; ліміт тіла 256 КБ | [SEC-02](./srs.md#srs-nfr-sec-02), [FUN-01.1](./srs.md#srs-fun-01-1) |
 | Портал адміністрування | TypeScript, Next.js (BFF) | Інтерфейс середовища клієнта; токени зберігаються в серверному сеансі; дії лише через API керування | [FUN-06.1](./srs.md#srs-fun-06-1), [SEC-12](./srs.md#srs-nfr-sec-12) |
 | API прийому та керування | TypeScript, NestJS | Контексти Ingestion і Tenancy: валідація JSON Schema, ідемпотентність, транзакція подія + outbox, Token Bucket, RBAC, API ключів, replay DLQ | [FUN-01](./srs.md#srs-fun-01), 05.1, 06, 09, 11, 12, [SEC-01](./srs.md#srs-nfr-sec-01), 11 |
@@ -159,10 +159,10 @@ flowchart TB
 
 Сховище і брокер позначено за роллю, а не за продуктом: конкретна технологія — параметр експериментального прогону ([SRS-EXP-01](./srs.md#srs-exp-01)). Межі зон відповідають NetworkPolicy ([SEC-14](./srs.md#srs-nfr-sec-14)): Delivery Worker — єдиний контейнер з виходом до довільних адрес; зона даних приймає з'єднання лише з прикладних зон.
 
-**Протоколи взаємодії**
+#### Протоколи взаємодії
 
 | Зв'язок | Протокол | Призначення |
-|---|---|---|
+| --- | --- | --- |
 | Постачальник, користувач → вхідний контролер | HTTPS, TLS 1.3 | Прийом подій, доступ до порталу |
 | Вхідний контролер → API, портал | HTTP/1.1, Service ClusterIP | Проксіювання всередині кластера (прийнятий ризик, NetworkPolicy; 2.4.6) |
 | Портал → провайдер ідентичності | HTTPS, OIDC + PKCE | Обмін коду авторизації на токени |
@@ -232,7 +232,7 @@ flowchart LR
 ```
 
 | Контейнер | Технологія | Відповідальність | Трасування SRS |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | OpenTelemetry Collector | OpenTelemetry | Приймає трасування за OTLP, експортує в Jaeger | [FUN-07.4](./srs.md#srs-fun-07-4), [DC-08](./srs.md#srs-dc-08) |
 | Jaeger | Jaeger | Зберігає трасування W3C Trace Context | [FUN-07.4](./srs.md#srs-fun-07-4) |
 | Prometheus + Alertmanager | Prometheus | Збирає метрики каталогу 7.2 за `/metrics`, виконує правила алертів | [FUN-07.3](./srs.md#srs-fun-07-3), [OBS-01](./srs.md#srs-nfr-obs-01), [EXP-03](./srs.md#srs-exp-03) |
@@ -242,7 +242,6 @@ flowchart LR
 | Заглушка отримувача | WireMock | Відповідь 204 за 50 мс; сценарії 5xx, 410, 429 з `Retry-After` | ПН-1, [FUN-03.3](./srs.md#srs-fun-03-3) |
 
 Протоколи: OTLP/gRPC (TCP 4317) — трасування; HTTP GET `/metrics` — збирання метрик Prometheus; HTTP (PromQL) — запити Grafana; SMTP + STARTTLS — алерти Alertmanager; HTTP/1.1 через Service ClusterIP — навантаження k6 в обхід вхідного контролера (PERF-01); TCP — проксіювання Toxiproxy. Логи — stdout контейнерів у форматі JSON із `trace_id` ([SEC-13](./srs.md#srs-nfr-sec-13)); окреме сховище логів не входить до стека [DC-08](./srs.md#srs-dc-08).
-
 
 ## 2.2. Компонентне моделювання критичного сервісу системи
 
@@ -360,7 +359,7 @@ flowchart LR
 ### 2.2.1. Компоненти
 
 | Компонент | Шар | Відповідальність | Трасування SRS |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | EventsHandler | Вхідний адаптер | Приймає конверт `events`, викликає `RouteEventUseCase` | [FUN-02.3](./srs.md#srs-fun-02-3) |
 | TasksHandler | Вхідний адаптер | Приймає конверт `tasks`, ставить завдання в буфер DRR (≤ M), за заповнення — `pause()` партиції / зменшення `prefetch` | [FUN-04.1](./srs.md#srs-fun-04-1), [FUN-05.3](./srs.md#srs-fun-05-3) |
 | ConsumerErrorBoundary + MessageValidator | Вхідний middleware | Валідація схеми конверта (zod); таксономія помилок: poison → poison-DLQ + ack; недоступність СУБД / брокера → без ack, `pause()`, `/readyz` 503; недоступність провайдера ключів → відкладення без збільшення лічильника спроб | [FUN-13](./srs.md#srs-fun-13), [REL-11](./srs.md#srs-nfr-rel-11), [REL-14](./srs.md#srs-nfr-rel-14) |
@@ -400,11 +399,10 @@ flowchart LR
 
 Delivery Worker не має користувацьких HTTP-маршрутів, тому JWT-guard і RBAC до нього не застосовуються: автентифікація і авторизація виконуються в API прийому та керування. Захист воркера забезпечують: перевірка відповідності `environmentId` події, endpoint-а і завдання з RLS ([SEC-11](./srs.md#srs-nfr-sec-11)); SSRF-фільтр у транспорті ([SEC-05](./srs.md#srs-nfr-sec-05)); безпечне виконання фільтра підписки; маскування payload і секретів у логах і спанах ([SEC-13](./srs.md#srs-nfr-sec-13)); окремі облікові записи воркера в брокері, Redis і СУБД з мінімальними правами (налаштовуються в Helm-чартах); службовий порт доступний лише з простору імен Prometheus за NetworkPolicy.
 
-
 ## 2.3. Документування архітектурних рішень (Architecture Decision Records)
 
 | ADR | Рішення | Статус | Вимоги | Елементи C4 |
-|---|---|---|---|---|
+| --- | --- | --- | --- | --- |
 | [ADR-001](./adr/0001-choice-of-technology.md) | Механізм планування відкладених спроб: індекс розкладу у Valkey + СУБД як джерело істини + звірка; паркування endpoint-а | Approved | [SRS-DC-06](./srs.md#srs-dc-06), [SRS-NFR-REL-10](./srs.md#srs-nfr-rel-10), [SRS-FUN-03.4](./srs.md#srs-fun-03-4), [SRS-NFR-REL-02](./srs.md#srs-nfr-rel-02) | [L2](#diagram-level2): Delivery Worker, Redis-сумісне сховище; [L3](#diagram-level3): DueTaskPoller, ScheduleIndexRebuilder + Reconciler, EndpointParking |
 
 ## 2.4. Проєктування та документування моделей даних
@@ -628,7 +626,7 @@ erDiagram
 ### 2.4.1. Групи сутностей
 
 | Група | Таблиці | Обсяг за ПН-1 |
-|---|---|---|
+| --- | --- | --- |
 | Керування (конфігурація) | `environments`, `users`, `memberships`, `api_keys`, `event_types`, `event_type_versions`, `endpoints`, `endpoint_state`, `subscriptions`, `signing_secrets` | ≤ 10⁴ рядків; повністю в `shared_buffers` |
 | Дані доставки | `events`, `idempotency_keys`, `outbox`, `delivery_tasks`, `delivery_attempts` | ≈ 4,3·10⁷ рядків/добу на таблицю; ≈ 0,6 ГБ на один вимірювальний прогін (11 хв) |
 | Аудит | `audit_log` | ≤ 10⁴ рядків/добу; < 2 ГБ/рік |
@@ -638,7 +636,7 @@ erDiagram
 **`environments` — ізольоване логічне середовище клієнта (tenant)** · SRS-FUN-05.1–05.3, SRS-FUN-12, SRS-NFR-SEC-18
 
 | Поле | Тип | Обмеження | Опис |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | `id` | uuid | PK | Ідентифікатор середовища |
 | `slug` | text | NOT NULL, UNIQUE, `^[a-z0-9-]{3,63}$` | Коротке ім'я для URL і журналів |
 | `name` | text | NOT NULL, 1–200 | Назва в порталі |
@@ -653,7 +651,7 @@ erDiagram
 **`users` — користувач порталу** · SRS-NFR-SEC-12
 
 | Поле | Тип | Обмеження | Опис |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | `id` | uuid | PK | Ідентифікатор |
 | `oidc_issuer`, `oidc_subject` | text | UNIQUE разом | `iss` і `sub` токена OIDC — незмінна ідентичність |
 | `email` | text | NOT NULL, ≤ 320 | Адреса для сповіщень (FUN-06.4) |
@@ -662,7 +660,7 @@ erDiagram
 **`memberships` — роль користувача в середовищі** · розділ 2.3 SRS
 
 | Поле | Тип | Обмеження | Опис |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | `environment_id`, `user_id` | uuid | PK; FK | Зв'язок M:N користувач — середовище |
 | `role` | membership_role | `env_admin` \| `env_viewer` | Роль RBAC |
 | `created_at`, `updated_at` | timestamptz | — | Технічні атрибути |
@@ -670,7 +668,7 @@ erDiagram
 **`api_keys` — API-ключ** · SRS-NFR-SEC-01, SRS-FUN-09
 
 | Поле | Тип | Обмеження | Опис |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | `id` | uuid | PK | Ідентифікатор |
 | `environment_id` | uuid | FK; NULL — ключ `platform_operator` | Власник ключа |
 | `name`, `key_prefix` | text | NOT NULL; `name` ≤ 100 | Назва і видимий префікс для ідентифікації |
@@ -681,7 +679,7 @@ erDiagram
 **`event_types` і `event_type_versions` — тип події та версії його схеми** · SRS-FUN-01.2–01.3, SRS-FUN-11
 
 | Таблиця.поле | Тип | Обмеження | Опис |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | `event_types.id` | uuid | PK | Ідентифікатор типу |
 | `event_types.environment_id`, `.name` | uuid, text | UNIQUE разом; `^[a-z0-9_.]{1,128}$` | Значення поля `type` у запиті |
 | `event_types.archived_at` | timestamptz | — | Архівування (FUN-11) |
@@ -692,7 +690,7 @@ erDiagram
 **`endpoints` — endpoint отримувача** · SRS-FUN-03.1, SRS-FUN-04.1, SRS-FUN-05.2, SRS-FUN-06.1–06.4
 
 | Поле | Тип | Обмеження | Опис |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | `id` | uuid | PK; UNIQUE `(id, environment_id)` для складених FK | Ідентифікатор |
 | `environment_id` | uuid | FK | Середовище |
 | `url` | text | NOT NULL, ≤ 2048, `https` у профілі `prod` (інакше 422) | Адреса доставки (SEC-02, SEC-05) |
@@ -707,7 +705,7 @@ erDiagram
 **`endpoint_state` — стан endpoint-а часу виконання** · ADR-001 P7, SRS-FUN-02.5, SRS-FUN-06.3–06.4. Винесено в окрему таблицю 1:1, щоб часті оновлення воркером не змінювали версію конфігурації `endpoints`.
 
 | Поле | Тип | Обмеження | Опис |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | `endpoint_id` | uuid | PK, FK | Endpoint |
 | `environment_id` | uuid | FK | Середовище |
 | `parked_at`, `park_reason`, `resume_at` | timestamptz, park_reason, timestamptz | рівня endpoint-а: `circuit_open` \| `kms_unavailable`; `parked_at` NOT NULL ⇒ `resume_at` NOT NULL; `circuit_open` має пріоритет і не перезаписується | Паркування endpoint-а і момент переходу до Half-Open або повтору |
@@ -719,7 +717,7 @@ erDiagram
 **`subscriptions` — підписка** · SRS-FUN-02.3, SRS-NFR-SEC-18
 
 | Поле | Тип | Обмеження | Опис |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | `id` | uuid | PK | Ідентифікатор |
 | `environment_id`, `endpoint_id`, `event_type_id` | uuid | складені FK з `environment_id` | Endpoint і тип того самого середовища |
 | `filter` | jsonb | NULL або об'єкт ≤ 4 КБ, глибина ≤ 8 | Декларативний предикат `FilterEvaluator` |
@@ -729,7 +727,7 @@ erDiagram
 **`signing_secrets` — секрет підпису** · SRS-FUN-06.2, SRS-NFR-SEC-03, SRS-DC-07
 
 | Поле | Тип | Обмеження | Опис |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | `id` | uuid | PK | Ідентифікатор |
 | `environment_id`, `endpoint_id` | uuid | складений FK | Endpoint |
 | `ciphertext`, `nonce` | bytea | NOT NULL; nonce 12 Б | Секрет, зашифрований DEK (AES-256-GCM) |
@@ -741,7 +739,7 @@ erDiagram
 **`events` — прийнята подія** · SRS-FUN-01.1–01.7, SRS-NFR-SEC-08–09
 
 | Поле | Тип | Обмеження | Опис |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | `id` | uuid | PK, UUIDv7 | `event_id` у відповіді 202 |
 | `environment_id` | uuid | FK | Середовище |
 | `event_type_id`, `schema_version` | uuid, integer | FK → `event_type_versions` | Тип і версія схеми, за якою подію валідовано |
@@ -753,7 +751,7 @@ erDiagram
 **`idempotency_keys` — ключ ідемпотентності** · SRS-FUN-01.4–01.5
 
 | Поле | Тип | Обмеження | Опис |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | `environment_id`, `idempotency_key` | uuid, text | PK; ключ ≤ 255 | Ключ унікальний у межах середовища |
 | `request_sha256` | bytea | 32 Б | Хеш тіла першого запиту (422 за розбіжності) |
 | `state`, `locked_until` | idempotency_state, timestamptz | `processing` \| `completed`; `locked_until = created_at + 10 с`; транзакція прийому обмежена `transaction_timeout = 5 с` | 409 лише за `processing AND locked_until > now`; прострочений рядок перехоплює повторний запит; `completed` фіксується в одній транзакції з `events` і `outbox` |
@@ -763,7 +761,7 @@ erDiagram
 **`outbox` — запис Transactional Outbox** · SRS-FUN-02.1–02.2, SRS-NFR-REL-12, SRS-FUN-07.4
 
 | Поле | Тип | Обмеження | Опис |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | `id` | bigint | PK, identity | Порядок вибірки ретранслятором |
 | `event_id` | uuid | FK, UNIQUE | Подія (1:0..1) |
 | `environment_id` | uuid | FK | Середовище |
@@ -773,7 +771,7 @@ erDiagram
 **`delivery_tasks` — завдання доставки, включно з DLQ** · SRS-FUN-02.4–02.5, SRS-FUN-03.4–03.6, SRS-FUN-10, SRS-NFR-REL-10, ADR-001
 
 | Поле | Тип | Обмеження | Опис |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | `id` | uuid | PK | Значення заголовка `webhook-id`, однакове для всіх спроб і replay |
 | `event_id`, `endpoint_id`, `environment_id` | uuid | UNIQUE `(event_id, endpoint_id)`; складені FK | Пара (подія, endpoint) |
 | `state` | task_state | `pending` \| `scheduled` \| `in_flight` \| `parked` \| `succeeded` \| `dlq` | Стан життєвого циклу (ADR-001) |
@@ -792,7 +790,7 @@ erDiagram
 **`delivery_attempts` — спроба доставки** · SRS-FUN-07.1–07.2, SRS-FUN-03.3
 
 | Поле | Тип | Обмеження | Опис |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | `task_id`, `attempt` | uuid, smallint | PK; FK → `delivery_tasks` | Незмінний запис однієї HTTP-спроби |
 | `event_id`, `environment_id`, `endpoint_id` | uuid | NOT NULL | Контрольована денормалізація: журнал спроб за endpoint-ом і часом без JOIN (FUN-07.1–07.2) |
 | `run` | smallint | ≥ 0 | Номер replay |
@@ -804,7 +802,7 @@ erDiagram
 **`audit_log` — журнал аудиту** · SRS-NFR-SEC-10, SRS-NFR-SEC-19. Права ролі застосунку — лише `INSERT`, `SELECT`.
 
 | Поле | Тип | Обмеження | Опис |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | `id` | uuid | PK | Ідентифікатор запису |
 | `environment_id` | uuid | без FK; NULL — дія рівня платформи | Запис переживає вилучення середовища |
 | `actor_type`, `actor_id` | actor_type, text | `user` \| `api_key` \| `system` | Суб'єкт дії |
@@ -816,7 +814,7 @@ erDiagram
 ### 2.4.3. План індексування
 
 | Таблиця | Індекс | Тип | Шлях доступу / вимога |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | `delivery_tasks` | UNIQUE `(event_id, endpoint_id)` | B-Tree | Ідемпотентне створення завдань (FUN-02.4) |
 | `delivery_tasks` | `(next_attempt_at)` WHERE `state = 'scheduled'` | B-Tree, частинний | Звірка P5 і відновлення індексу P6 (REL-10) |
 | `delivery_tasks` | `(lease_until)` WHERE `state = 'in_flight'` | B-Tree, частинний | Повернення прострочених оренд (P5) |
@@ -844,7 +842,7 @@ erDiagram
 ### 2.4.5. Відображення на MySQL 8.4 і MongoDB 8.0
 
 | Засіб PostgreSQL 18 | MySQL 8.4 | MongoDB 8.0 (replica set) |
-|---|---|---|
+| --- | --- | --- |
 | RLS (SEC-11) | відсутня → обов'язковий `environmentId` у портах репозиторію + контрактні тести (MNT-01) | відсутня → фільтр `environment_id` в адаптері |
 | Складені FK | підтримуються | відсутні → перевірка в адаптері та скрипт звірки 8.2 |
 | Частинні індекси | відсутні → складені індекси з предикатною колонкою на першій позиції для кожного частинного індексу 2.4.3: `(state, next_attempt_at)`, `(state, lease_until)`, `(state, endpoint_id, ordering_seq)`, `(state, environment_id, dlq_at, id)`, `(state, endpoint_id, dlq_at, id)`, `(published_at, id)`, `(erased_at)`, `(deleted_at, endpoint_id, event_type_id)` | `partialFilterExpression` |
@@ -860,7 +858,7 @@ erDiagram
 RLS з `FORCE ROW LEVEL SECURITY` діє для ролі застосунку; операції, які за природою охоплюють усі середовища або виконуються до того, як середовище відоме, виконуються окремою роллю з явним фільтром (SRS-NFR-SEC-11).
 
 | Роль СУБД | RLS | Компоненти | Правило |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | `app_tenant` | так | обробники API після автентифікації, воркер доставки (алгоритм 2) | Кожна транзакція починається з `SET LOCAL app.environment_id`; без контексту політика повертає 0 рядків (`current_setting(…, true)` = NULL) |
 | `app_system` | `BYPASSRLS` | ретранслятор (алгоритм 1), фан-аут, звірка P5/P6, планувальник строку зберігання, операторські маршрути `/v1/environments` | Явний фільтр `environment_id` у кожному запиті, де середовище відоме; права лише на `environments`, `outbox`, `events`, `delivery_tasks`, `delivery_attempts`, `endpoint_state`, `idempotency_keys` і таблиці каскадного очищення 2.4.4 |
 | власник функцій | — | `auth_api_key(key_hash bytea)`, `auth_membership(iss text, sub text, environment_id uuid)` — `SECURITY DEFINER` | Повертають `(id, environment_id, scopes / role)`; викликаються до встановлення контексту, зокрема для ключа оператора з `environment_id = NULL` |
@@ -874,7 +872,7 @@ RLS з `FORCE ROW LEVEL SECURITY` діє для ролі застосунку; �
 ### 2.5.1. Інтерфейси між контейнерами
 
 | Інтерфейс (C4 L2) | Споживач → постачальник | Автентифікація | Операції |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | Прийом подій | Система-постачальник → вхідний контролер → API прийому та керування | `ApiKey`, область `events:write` | `POST /v1/events` |
 | Керування середовищем клієнта | Портал (Next.js BFF) → API прийому та керування | `PortalJwt`, ролі `env_admin` / `env_viewer`, заголовок `X-Environment-Id` із серверного сеансу BFF | типи подій, endpoint-и, підписки, журнал спроб, DLQ, API-ключі, стирання payload `DELETE /v1/events/{event_id}` (лише `env_admin`) |
 | Адміністрування платформи | Оператор (`kubectl port-forward` до порту 8081) → API прийому та керування | `ApiKey` `whko_…`, область `platform:admin` | `POST /v1/environments`, `GET`, `PATCH`, `DELETE /v1/environments/{environment_id}` |
@@ -885,7 +883,7 @@ RLS з `FORCE ROW LEVEL SECURITY` діє для ролі застосунку; �
 ### 2.5.2. Операції
 
 | Метод і шлях | Успіх | Вимога SRS |
-|---|---|---|
+| --- | --- | --- |
 | `POST /v1/events` | 202 `EventAccepted` | FUN-01.1–01.7, FUN-05.1 |
 | `DELETE /v1/events/{event_id}` | 202 `ErasureAccepted` | NFR-SEC-09 |
 | `GET`, `POST /v1/event-types` | 200 сторінка / 201 | FUN-11 |
@@ -907,7 +905,7 @@ RLS з `FORCE ROW LEVEL SECURITY` діє для ролі застосунку; �
 ### 2.5.3. Безпека
 
 | Схема | Тип | Застосування |
-|---|---|---|
+| --- | --- | --- |
 | `ApiKey` | HTTP Bearer, ключ `whk_…` або `whko_…` (оператор, лише порт 8081) (≥ 128 біт, у СУБД — SHA-256) | Прийом подій (`events:write`), оператор (`platform:admin`) |
 | `PortalJwt` | HTTP Bearer JWT (OIDC, RS256/ES256, ≤ 15 хв) | Портал; ролі в Security Requirement (`env_admin`, `env_viewer`) |
 | `security: []` | — | Лише `/healthz`, `/readyz` |
@@ -919,7 +917,7 @@ RLS з `FORCE ROW LEVEL SECURITY` діє для ролі застосунку; �
 Усі помилки — `application/problem+json` (RFC 9457) з полями `type`, `title`, `status`, `detail`, `instance`, `trace_id`; помилки валідації додають масив `errors` з JSON Pointer на поле.
 
 | Код | Коли | Вимога |
-|---|---|---|
+| --- | --- | --- |
 | 400 | Некоректний JSON, параметр, курсор, формат `Idempotency-Key` | FUN-01.2 |
 | 401 / 403 | Немає або недійсні облікові дані / недостатня область дії чи роль | NFR-SEC-01 |
 | 404 | Ресурс не існує або належить іншому середовищу | NFR-SEC-11 |
@@ -1261,7 +1259,7 @@ flowchart TD
 ### 2.7.1. Виявлені розбіжності
 
 | Категорія | Критичні | Високі | Середні | Низькі | Разом |
-|---|---|---|---|---|---|
+| --- | --- | --- | --- | --- | --- |
 | API ↔ БД (AD) | 0 | 3 | 10 | 6 | 19 |
 | Алгоритми ↔ API / БД (LG) | 0 | 2 | 7 | 2 | 11 |
 | Наскрізні (X) | 1 | 2 | 0 | 4 | 7 |
@@ -1272,7 +1270,7 @@ flowchart TD
 ### 2.7.2. Критичні та високі розбіжності і їх усунення
 
 | ID | Розбіжність | Усунення | Артефакт |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | X-01 | RLS з `FORCE` блокує автентифікацію ключем (середовище ще не відоме), ключ оператора з `environment_id = NULL`, ретранслятор і фонові завдання | Ролі СУБД `app_tenant` (RLS) і `app_system` (`BYPASSRLS`), функції `SECURITY DEFINER` для автентифікації, `current_setting(…, true)` | 2.4.6, 2.6 |
 | AD-01 | env_admin може видати ключу середовища область `platform:admin` | `TenantApiKeyScope = [events:write]` у `ApiKeyCreate`; `CHECK` зв'язує `platform:admin` з `environment_id IS NULL`; області `management:*` без операцій вилучено (AD-19) | 2.4.2, OpenAPI |
 | AD-02 | `processing` після 503 блокує ключ ідемпотентності на 24 год | `idempotency_keys.locked_until`; 409 лише за `locked_until > now`; `completed` у транзакції з `events` і `outbox` | 2.4.2, OpenAPI |
@@ -1285,7 +1283,7 @@ flowchart TD
 ### 2.7.3. Середні та низькі розбіжності
 
 | ID | Усунення |
-|---|---|
+| --- | --- |
 | AD-04 | `http_status` вилучено з `ErrorClass` |
 | AD-05 | `DlqTask.attempt` — `minimum: 0` |
 | AD-06 | Індекси DLQ з `id` і `endpoint_id`, журнал спроб `(endpoint_id, started_at DESC, task_id, attempt)`, перелік підписок; MySQL — складені індекси зі `state` |
@@ -1319,7 +1317,7 @@ flowchart TD
 ### 2.7.4. Повторна перевірка і другий раунд виправлень
 
 | ID | Розбіжність, внесена першим раундом або залишена | Усунення |
-|---|---|---|
+| --- | --- | --- |
 | N-01 (В) | `Claim`, `MoveToDlq`, `DrainDisabled`, `Defer` порушували CHECK «`next_attempt_at` ⇔ `scheduled`», «`park_reason` ⇔ `parked`»; `Defer` без fencing | Обнулення `next_attempt_at` і `park_reason` у кожному переході; `Defer` з умовою `attempt = Msg.n` |
 | N-02 | Умови з NULL: `last_success_at < now − 1 хв`, `park_reason ≠ 'circuit_open'` | `IS NULL OR …`, `IS DISTINCT FROM` |
 | N-03 | Оренда `locked_until = created_at + 2·T_db` не обмежує транзакцію з кількох запитів | `locked_until = created_at + 10 с`, `transaction_timeout = 5 с` |
@@ -1336,7 +1334,7 @@ flowchart TD
 ### 2.7.5. Production Readiness Report
 
 | № | Критерій | До | Після |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | 1 | Ідентифікатори: `uuid` в API = `uuid` у БД | PASS | PASS |
 | 2 | Формат і точність часу | WARN | PASS |
 | 3 | Одиниці (с / мс / год / 1/с) | PASS | PASS |

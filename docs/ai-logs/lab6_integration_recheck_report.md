@@ -7,7 +7,7 @@
 ## 0. Підсумок
 
 | | ЗАКРИТО | ЧАСТКОВО | НЕ ЗАКРИТО |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | AD (19) | 15 | 4 | 0 |
 | LG (11) | 9 | 2 | 0 |
 | X (7) | 4 | 2 | 1 |
@@ -20,7 +20,7 @@
 ## 1. Статус 37 зауважень
 
 | ID | Рів. | Статус | Доказ (де виправлено) / що лишилося |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | AD-01 | В | ЗАКРИТО | OpenAPI `TenantApiKeyScope: [events:write]` у `ApiKeyCreate.scopes`; 2.4.2 `api_keys.scopes` CHECK `(env IS NULL AND scopes='{platform:admin}') OR (env IS NOT NULL AND NOT 'platform:admin'=ANY(scopes))`. |
 | AD-02 | В | ЗАКРИТО | ERD/2.4.2 `idempotency_keys.locked_until`; 409 лише за `processing AND locked_until > now`; прострочений рядок перехоплюється; `completed` фіксується в одній транзакції з `events` і `outbox`; синхронізовано з `IdempotencyInProgress`. Тривалість оренди див. N-03. |
 | AD-03 | В | ЗАКРИТО | `DELETE /v1/environments/{id}` (`deleteEnvironment`, 202, `If-Match`, `platform:admin`); 2.4.2 `status` → `deleting`; 2.4.4 описує порядок каскаду; А2 крок 5 `Env.status='deleting'`; А3 крок 5 виключає неактивні середовища. Переходи станів див. N-05. |
@@ -62,6 +62,7 @@
 ## 2. Нові розбіжності
 
 ### N-01 · В · Переходи станів в А2 порушують CHECK «⇔ state» таблиці `delivery_tasks`
+
 - **Доказ.** 2.4.2: `next_attempt_at` NOT NULL ⇔ `scheduled`; `park_reason` NOT NULL ⇔ `parked` (CHECK новий, з LG-02). 2.6:
   - `DrainDisabled` (новий, з LG-03) робить `SET state := 'dlq', dlq_reason, dlq_at … WHERE state IN ('pending','scheduled','parked')` і не обнуляє `next_attempt_at` та `park_reason`. Для `scheduled` і `parked` рядків це порушення CHECK.
   - `Defer` (переписаний) робить `state := 'parked'` без `next_attempt_at := NULL` і без fencing `attempt = n AND state IN ('pending','scheduled')`. Застаріла копія повідомлення може «паркувати» завдання в `in_flight`, `succeeded` або `dlq`.
@@ -70,45 +71,55 @@
 - **Виправлення.** У `Claim`, `MoveToDlq`, `DrainDisabled` і `Defer` явно обнуляти поля, прив'язані до стану, що його залишає завдання (`next_attempt_at`, `park_reason`), а в `Defer` додати fencing `WHERE id = … AND attempt = n AND state IN ('pending','scheduled')`.
 
 ### N-02 · С · Нові умови не враховують NULL
+
 - **Доказ.** `RecordAttempt`: `endpoint_state.last_success_at := now WHERE last_success_at < now − 1 хв`. Для нового endpoint-а `last_success_at` = NULL, умова не виконується ніколи, а значення за замовчуванням у 2.4.2 не задано. `Defer`: «якщо `endpoint_state.park_reason ≠ 'circuit_open'`» — для NULL у SQL це не TRUE, тому `parked_at` і `resume_at` не встановлюються.
 - **Наслідок.** Здоровий новий endpoint вимикається за FUN-06.3 через 72 год. Паркування `kms_unavailable` не має `resume_at`, тобто повертається дефект LG-02.
 - **Виправлення.** `WHERE last_success_at IS NULL OR last_success_at < now − 1 хв`; `park_reason IS DISTINCT FROM 'circuit_open'` (або `IS NULL OR …`). Альтернатива — ініціалізувати `endpoint_state` під час створення endpoint-а (`last_success_at := created_at`).
 
 ### N-03 · С · Оренда ідемпотентності `2·T_db` не обмежує тривалість транзакції після нового визначення T_db
+
 - **Доказ.** 2.4.2: `locked_until = created_at + 2·T_db`. 2.6 (виправлення X-03): «T_db — `statement_timeout` окремого запиту». Транзакція прийому містить кілька запитів (`events`, `outbox`, `idempotency_keys`), тож може тривати довше за 2·T_db = 4 с. Перехоплення `WHERE locked_until <= now()` дає другу активну обробку того самого ключа. Фіксація `completed` не має предиката власника.
 - **Наслідок.** Дві події на один `Idempotency-Key` (FUN-01.4).
 - **Виправлення.** Окремий T_tx (PostgreSQL 18: `transaction_timeout`) і `locked_until = created_at + T_tx + запас`. Фіксувати `UPDATE … SET state = 'completed' WHERE state = 'processing' AND locked_until = :own_lock`; якщо змінено 0 рядків, виконувати відкат.
 
 ### N-04 · С · Завдання неактивних середовищ назавжди лишаються в буфері репліки
+
 - **Доказ.** А3 крок 5 виключає з `Active` середовища зі статусом, відмінним від `active`, але `Queue[e]` таких середовищ ніхто не дренує, не підтверджує (`Ack`) і не переносить у СУБД. Через це перевірка `Env.status = 'deleting'` на кроці 5 А2 досяжна лише за гонки. OpenAPI не описує поведінку `suspended` (LG-08).
 - **Наслідок.** Буфер `M_buf` заповнюється повідомленнями `suspended`/`deleting` середовищ. Для Kafka непідтверджені зсуви тримають розділ, спільний з іншими середовищами, що порушує REL-02.
 - **Виправлення.** Для `deleting` — передавати завдання в А2 (крок 5 перенесе їх у DLQ) або робити `Ack` і відкидати. Для `suspended` — `Ack` + паркування в СУБД (нова причина або `next_attempt_at` після відновлення), а в `publishEvent` описати 403 чи прийом без доставки.
 
 ### N-05 · С · Не визначено переходів стану середовища після `deleteEnvironment`
+
 - **Доказ.** `EnvironmentUpdate.status: [active, suspended]` не забороняє `PATCH status: active` для середовища в стані `deleting`, тобто «воскресіння» посеред каскаду 2.4.4. Відповіді на повторний `DELETE` (409 чи ідемпотентне 202) теж не описано.
 - **Виправлення.** OpenAPI: для `updateEnvironment` і повторного `deleteEnvironment` над `deleting` повертати 409 (або 404). 2.4.2: автомат `active ⇄ suspended → deleting`, де `deleting` — термінальний стан.
 
 ### N-06 · С · `auth_membership(iss, sub, environment_id)` потребує `environment_id`, якого запит не несе
+
 - **Доказ.** 2.4.6 визначає сигнатуру з параметром `environment_id`. OpenAPI (`info.description`, `PortalJwt`): «`environment_id` не передається в запитах; середовище визначається лише обліковими даними». Для користувача з членством у кількох середовищах джерело `environment_id` (claim JWT, сесія BFF, заголовок) не визначено.
 - **Виправлення.** Описати джерело середовища для `PortalJwt` в OpenAPI (наприклад, claim `env` у токені BFF) і в 2.4.6.
 
 ### N-07 · Н · Матриця 2.4.6 неповна
+
 - **Доказ.** Для `app_system` написано «лише перелічені таблиці», але жодного переліку немає. А2 виконується роллю `app_tenant`, але `RecordAttempt` змінює `environments.routing_config_version`. Таблиця `environments` не має колонки `environment_id`, тож політику RLS і права для неї не задано. Перевірку FUN-06.3, яка охоплює всі середовища, і `DrainDisabled` з неї не віднесено до жодної ролі.
 - **Виправлення.** Додати матрицю «роль → таблиці → права». Для `environments` — політику `id = current_setting(…)` і право `UPDATE (routing_config_version)` для `app_tenant`. Перевірку FUN-06.3 віднести до `app_system`.
 
 ### N-08 · Н · MySQL `DATETIME(6)` суперечить новій конвенції `timestamptz(3)`
+
 - **Доказ.** Конвенції 2.4 задають `timestamptz(3)` (мс), а 2.4.5 — `DATETIME(6)` UTC. Проблема курсорів AD-07 відтворюється на MySQL.
 - **Виправлення.** `DATETIME(3)` (так само за замовчуванням робить Prisma для MySQL).
 
 ### N-09 · Н · Ідентифікатори в 2.6
+
 - **Доказ.** В А2 `p` використано в `RecordAttempt` (`WHERE id = p`), `MoveToDlq` і `ReleaseNextOrdered(p)`, але не визначено (у А3 це `Task.endpoint_id`). А3 крок 17 має `Park(Task, Decision.reason)`, а вузол C19 — `Park(Task, Reason)`. А3 передає `Task` в `DeliverTask`, вхід якого — `Msg`, і тотожність не задано.
 - **Виправлення.** В А2 додати «p := Msg.endpoint_id»; у C19 написати `Decision.reason`; у вході А3 записати «елемент `Queue[e]` — повідомлення `Msg` (2.6.2)».
 
 ### N-10 · Н · `ReleaseNextOrdered` переводить завдання в `scheduled` без запису в `ScheduleIndex`
+
 - **Доказ.** На відміну від кроку 25 А2, `next_attempt_at := now` не супроводжується `ScheduleIndex.Add`. Наступне впорядковане завдання чекає звірки P6, і FUN-02.5 отримує затримку, що дорівнює періоду звірки.
 - **Виправлення.** Після фіксації виконувати `ScheduleIndex.Add(task_id ‖ ':' ‖ attempt, now)`, як на кроці 25.
 
 ### N-11 · Н · UNIQUE підписок
+
 - **Доказ.** Обмеження записано в рядку `enabled` у 2.4.2, але його немає ні в 2.4.3, ні у відображенні 2.4.5: MySQL частинних UNIQUE не має, потрібна згенерована колонка. OpenAPI формулює умову як «активна підписка … уже існує», а БД — як `deleted_at IS NULL`, тобто разом з `enabled = false`.
 - **Виправлення.** Додати рядок у 2.4.3 і 2.4.5; в OpenAPI написати «невилучена підписка (зокрема вимкнена)».
 
@@ -125,6 +136,7 @@
 **ГОТОВО З УМОВАМИ.** Блокер X-01 і всі сім В-зауважень першого аудиту усунуто. Нова В-розбіжність N-01 — текстова: потрібно доповнити SET-списки чотирьох підалгоритмів.
 
 Умови:
+
 1. **До початку реалізації модуля доставки (А2, А3)** закрити N-01, N-02 і N-04.
 2. **До реалізації модуля прийому** закрити N-03, а для автентифікації порталу — N-06.
 3. **До кінця першої ітерації розділу 3** закрити N-05, N-07, а також часткові AD-13, LG-08 і LG-09 (запис `circuit_open`/`resume_at` у `endpoint_state` і single-active-consumer для RabbitMQ).

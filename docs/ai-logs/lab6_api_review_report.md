@@ -1,7 +1,7 @@
 # API Review: контракт OpenAPI 3.1 контейнера «API прийому та керування»
 
 | Атрибут | Значення |
-|---|---|
+| --- | --- |
 | Об'єкт аудиту | `lab6/api/openapi_v1.yaml` (тотожний YAML-блоку в `prompt_task2_api_review.md`, рядки 7–106): 4 шляхи, 4 операції, 2 схеми |
 | Стиль контракту | OpenAPI 3.1.0, YAML; REST/JSON; версія в шляху `/v1` |
 | Споживачі | система-постачальник подій (API-ключ, роль `producer`); портал адміністрування Next.js у режимі BFF (Bearer JWT OIDC); оператор платформи (API-ключ, внутрішній Service) |
@@ -13,7 +13,7 @@
 ### 0.1. Шкала критичності
 
 | Позначка | Критерій |
-|---|---|
+| --- | --- |
 | **К** — критична | Документ невалідний за специфікацією OpenAPI 3.1; контракт суперечить вимозі рівня Must, яка явно фіксує код стану, заголовок або поле; відсутній захист за SRS-NFR-SEC-01 / SEC-11; операція Must відсутня |
 | **В** — висока | Порушення вимоги Should або NFR; перевірка за SRS-NFR-MNT-02 (Schemathesis) дає невідповідність схемі; невідповідність типів ERD v2 |
 | **С** — середня | Якість контракту, супроводжуваність, захисні обмеження (defense in depth) |
@@ -96,7 +96,7 @@ You have 4 warnings.
 Схеми перевірено на екземплярах (`jsonschema` 4.26.0, Draft 2020-12, `FORMAT_CHECKER`):
 
 | Схема | Екземпляр | Очікування | Результат |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | `EventCreate` | `{"type":"invoice.paid","data":{"a":1}}` | приймається | OK |
 | `EventCreate` | `type = "Invoice Paid"` | відхиляється (pattern ERD) | ERR pattern |
 | `EventCreate` | додаткове поле `environment_id` | відхиляється (SEC-11) | ERR additionalProperties |
@@ -115,7 +115,7 @@ You have 4 warnings.
 ### 0.6. Положення контракту без зауважень
 
 | Положення | Підстава |
-|---|---|
+| --- | --- |
 | Версія API в шляху `/v1` | SRS-NFR-MNT-02 |
 | Іменники множини `events`, `endpoints`, `attempts`; відсутність дієслів у шляхах CRUD | REST resource naming |
 | `POST` для `/v1/events`, `/v1/endpoints`, `/v1/dlq/{task_id}/replay`; `GET` для журналу спроб | неідемпотентні дії / читання; підміни GET/PUT на POST немає |
@@ -129,6 +129,7 @@ You have 4 warnings.
 ### A1-01 · К · Параметр шляху без `required: true`
 
 **Фрагмент (рядки 47–51).**
+
 ```yaml
       parameters:
         - name: id
@@ -136,9 +137,11 @@ You have 4 warnings.
           schema:
             type: string
 ```
+
 **Проблема.** OpenAPI 3.1.1, Parameter Object: для `in: path` поле `required` «is REQUIRED and its value MUST be `true`» [S1]. Документ невалідний (openapi-spec-validator, розділ 0.3). Генератори коду і Schemathesis можуть відмовитися завантажувати документ або трактувати параметр як необов'язковий. Додатково: ім'я `id` неінформативне поруч із `task_id` (рядок 65) — непослідовне іменування параметрів шляху.
 
 **Виправлення.** Параметр винесено в `components.parameters`; ім'я змінено на `endpoint_id` (на рівні HTTP шлях `/v1/endpoints/{…}/attempts` не змінюється, SRS-FUN-07.2 зберігається).
+
 ```yaml
 paths:
   /v1/endpoints/{endpoint_id}/attempts:
@@ -159,14 +162,17 @@ components:
 ### A1-02 · В · `requestBody` без `required: true`
 
 **Фрагмент (рядки 9–10, 32–33).**
+
 ```yaml
       requestBody:
         content:
           application/json:
 ```
+
 **Проблема.** Request Body Object, `required`: «Defaults to `false`» [S1]. Контракт дозволяє `POST /v1/events` і `POST /v1/endpoints` без тіла, що суперечить SRS-FUN-01.1 і SRS-FUN-06.1. Перевірка `positive_data_acceptance` / `negative_data_rejection` Schemathesis [S15] генерує запити без тіла як валідні.
 
 **Виправлення.**
+
 ```yaml
       requestBody:
         required: true
@@ -183,6 +189,7 @@ components:
 **Проблема.** Без `servers` базова URL-адреса за OAS дорівнює `/`; клієнти, згенеровані з контракту, і Schemathesis не мають цільового хоста. Не зафіксовано обмеження SRS-NFR-SEC-02 (лише HTTPS на вході) і розділення маршрутів за C4 L2: прийом і керування — через вхідний контролер; операції `platform_operator` — лише через внутрішній Service (`kubectl port-forward`).
 
 **Виправлення.**
+
 ```yaml
 servers:
   - url: https://{ingestHost}
@@ -203,13 +210,16 @@ paths:
 ### A1-04 · С · Відсутні `operationId`, `tags`, `description`
 
 **Фрагмент (рядки 7–8, 30–31, 45–46, 62–63).**
+
 ```yaml
     post:
       summary: Publish event
 ```
+
 **Проблема.** Без `operationId` генератори клієнтів (BFF порталу) утворюють імена з шляху; зміна шляху змінює API клієнта. Без `tags` операції не групуються за обмеженими контекстами (SRS-DC-02). Без `description` у контракті відсутні посилання на вимоги SRS.
 
 **Виправлення.**
+
 ```yaml
   /v1/events:
     post:
@@ -220,11 +230,13 @@ paths:
         протягом 24 год повертає код і event_id першої відповіді (SRS-FUN-01.4).
       tags: [events]
 ```
+
 Конвенція `operationId`: `lowerCamelCase`, дієслово + іменник (`publishEvent`, `createEndpoint`, `listEndpointAttempts`, `replayDlqTask`).
 
 ### A1-05 · С · Вбудовані анонімні схеми; відсутні `required` і закритість об'єктів
 
 **Фрагмент (рядки 12–18, 24–28, 75–100).**
+
 ```yaml
             schema:
               type: object
@@ -234,12 +246,15 @@ paths:
                 data:
                   type: object
 ```
+
 **Проблема.**
+
 1. Схеми запиту і відповіді `/v1/events` вбудовані в операцію; повторне використання і посилання з тестів неможливі.
 2. Жодна схема не має `required`: порожній об'єкт `{}` валідний для всіх тіл запитів і відповідей.
 3. У OAS 3.1 Schema Object — надмножина JSON Schema 2020-12, у якій додаткові властивості дозволені за замовчуванням. Будь-яке поле запиту (зокрема `environment_id`) проходить валідацію контракту; перевірка `negative_data_rejection` [S15] не має обмежень для генерації невалідних даних.
 
 **Виправлення.**
+
 ```yaml
 components:
   schemas:
@@ -265,12 +280,15 @@ components:
 ### A1-06 · С · Узгодження з генерацією специфікації з коду (SRS-NFR-MNT-02)
 
 **Фрагмент (рядок 1).**
+
 ```yaml
 openapi: 3.1.0
 ```
+
 **Проблема.** SRS-NFR-MNT-02: специфікація OpenAPI 3.1 генерується з коду. `DocumentBuilder` @nestjs/swagger має `setOpenAPIVersion()`; значення за замовчуванням — 3.0.0 (за вторинним джерелом [S13]). Реліз @nestjs/swagger 12.0.0 змінив подання nullable за версією документа: для 3.1.0 ключове слово `nullable` вилучається, типи подаються об'єднанням `type: ['string', 'null']` [S12]. Ручний контракт без процедури звірки з генерованим розходиться з кодом після першої зміни DTO.
 
 **Виправлення.** Ручний контракт — еталон; генерований документ звіряється з ним тестом Jest (порівняння нормалізованих об'єктів `paths` і `components`) у PR.
+
 ```ts
 const config = new DocumentBuilder()
   .setTitle('Webhook Delivery Platform API')
@@ -280,19 +298,23 @@ const config = new DocumentBuilder()
   .addBearerAuth({ type: 'http', scheme: 'bearer', bearerFormat: 'opaque API key' }, 'ApiKey')
   .build();
 ```
+
 Мінімальна версія `@nestjs/swagger` — 12.0.0 (коректне подання nullable для 3.1).
 
 ### A1-07 · Н · Неповний `info`
 
 **Фрагмент (рядки 2–4).**
+
 ```yaml
 info:
   title: Webhook Delivery Platform API
   version: 1.0.0
 ```
+
 **Проблема.** Відсутні `summary`, `description`, `license` (Redocly `info-license`). OAS 3.1 додав `info.summary` і `license.identifier` (SPDX), взаємовиключний з `url` [S1]. Поточна редакція специфікації — 3.1.1 (24.10.2024), patch-версія з уточненнями без зміни набору можливостей [S1]; значення `openapi: 3.1.0` допустиме.
 
 **Виправлення.**
+
 ```yaml
 info:
   title: Webhook Delivery Platform API
@@ -313,14 +335,17 @@ info:
 ### A2-01 · К · `POST /v1/events` повертає 200 замість 202
 
 **Фрагмент (рядки 19–21).**
+
 ```yaml
       responses:
         '200':
           description: Event accepted
 ```
+
 **Проблема.** SRS-FUN-01.7 (Must): «202 Accepted з полем `event_id`». RFC 9110 §15.3.3: 202 — «the request has been accepted for processing, but the processing has not been completed» [S3]; доставка виконується асинхронно (outbox → брокер → воркер). Код 200 означає завершену обробку. За SRS-FUN-01.4 повтор з тим самим `Idempotency-Key` також повертає 202.
 
 **Виправлення.**
+
 ```yaml
       responses:
         '202':
@@ -334,14 +359,17 @@ info:
 ### A2-02 · В · `POST /v1/endpoints` повертає 200 без `Location`
 
 **Фрагмент (рядки 37–43).**
+
 ```yaml
       responses:
         '200':
           description: Created
 ```
+
 **Проблема.** Опис «Created» суперечить коду 200. RFC 9110 §15.3.2: створений ресурс ідентифікується заголовком `Location` [S3]. Відсутній `ETag` для подальших умовних змін (A2-06).
 
 **Виправлення.**
+
 ```yaml
       responses:
         '201':
@@ -360,6 +388,7 @@ info:
 ### A2-03 · В · Replay: 200 без тіла; іменування дії
 
 **Фрагмент (рядки 61–72).**
+
 ```yaml
   /v1/dlq/{task_id}/replay:
     post:
@@ -368,11 +397,14 @@ info:
         '200':
           description: Replayed
 ```
+
 **Проблема.**
+
 1. Replay не доставляє завдання синхронно: завдання переходить у стан `scheduled` (ERD v2 `task_state`), доставку виконує воркер. Код 200 «Replayed» декларує завершення, якого немає; клієнт не отримує ні стану, ні номера циклу `run`.
 2. Сегмент `replay` — дієслово в шляху; `dlq` — абревіатура в однині (Redocly `path-segment-plural` для `dlq` і `replay`). Google AIP-136 для нестандартних дій визначає синтаксис `:verb` і `POST` для дій із побічним ефектом [S11]. Шлях зафіксовано SRS-FUN-03.6; зміна шляху вимагає зміни SRS. Рішення: шлях зберігається, дія документується як ресурс-контролер; той самий стиль застосовується до інших дій (`/archive`, `/revoke`) для однорідності.
 
 **Виправлення.**
+
 ```yaml
   /v1/dlq/{task_id}/replay:
     parameters:
@@ -408,6 +440,7 @@ components:
 **Проблема.** SRS-FUN-06.1 (Must): створення, зміна і вилучення endpoint-ів **і підписок** через API керування; портал виконує ці дії лише через API. SRS-FUN-11, SRS-FUN-12 (Must), SRS-FUN-09 (Should) операцій не мають. Портал (BFF) не може відобразити перелік endpoint-ів: операції читання відсутні. Повний перелік прогалин — розділ 5.
 
 **Виправлення (структура шляхів).**
+
 ```yaml
 paths:
   /v1/endpoints:                                 { get: listEndpoints, post: createEndpoint }
@@ -427,11 +460,13 @@ paths:
   /v1/environments:                              { get: listEnvironments, post: createEnvironment }
   /v1/environments/{environment_id}:             { get: getEnvironment, patch: updateEnvironment, delete: deleteEnvironment }
 ```
+
 (Скорочений запис; у контракті кожен ключ — Operation Object.)
 
 ### A2-05 · В · Журнал спроб: необмежений масив без пагінації і фільтрів
 
 **Фрагмент (рядки 52–60).**
+
 ```yaml
           content:
             application/json:
@@ -440,13 +475,16 @@ paths:
                 items:
                   $ref: '#/components/schemas/Attempt'
 ```
+
 **Проблема.**
+
 1. SRS-FUN-07.2: фільтри «за інтервалом часу і результатом» відсутні.
 2. За ПН-1 таблиця `delivery_attempts` отримує ≈ 4,3·10⁷ рядків/добу (ERD v2, 2.4.1); відповідь без ліміту — необмежене споживання ресурсів (OWASP API4:2023, на який посилається SRS-NFR-SEC-18).
 3. Масив верхнього рівня не розширюється без несумісної зміни: додавання курсора вимагає обгортки, що за SRS-NFR-MNT-02 допустимо лише в новій мажорній версії.
 4. Пагінація за зміщенням (`offset`) на таблиці, що зростає, дає пропуски і дублікати; індекс ERD v2 `delivery_attempts (endpoint_id, started_at DESC)` підтримує keyset-пагінацію.
 
 **Виправлення.**
+
 ```yaml
   /v1/endpoints/{endpoint_id}/attempts:
     get:
@@ -505,6 +543,7 @@ components:
 **Проблема.** ERD v2 містить `version integer` для оптимістичного блокування в `environments`, `endpoints`, `subscriptions` (SRS-FUN-06.1). Без `ETag`/`If-Match` дві паралельні зміни з порталу дають втрачене оновлення. `PUT` вимагає передачі повного подання, включно з полями, якими керує сервер (`status`, `disabled_reason`), тому для часткової зміни застосовується `PATCH` із `application/merge-patch+json` (RFC 7396; `null` вилучає значення [S8]) — це дозволяє зняти ліміт `rate_limit_per_s: null`. RFC 6585: 428 — сервер вимагає умовного запиту, типове застосування — запобігання втраченому оновленню [S4]; RFC 9110 §15.5.13: 412 — умова із заголовків запиту хибна [S3].
 
 **Виправлення.**
+
 ```yaml
   /v1/endpoints/{endpoint_id}:
     patch:
@@ -549,15 +588,18 @@ components:
 ### A2-07 · С · Імена полів без одиниць виміру
 
 **Фрагмент (рядки 82–83, 97–98).**
+
 ```yaml
         timeout:
           type: integer
         duration:
           type: integer
 ```
+
 **Проблема.** Одиниці не визначені; ERD v2 використовує `timeout_s` (секунди, 1–30) і `duration_ms` (мілісекунди, 0–60 000). Розбіжність імен між контрактом і схемою даних вимагає ручного відображення в DTO і створює ризик помилки на три порядки.
 
 **Виправлення.**
+
 ```yaml
         timeout_s:
           type: integer
@@ -577,6 +619,7 @@ components:
 **Проблема.** Критичний бізнес-сценарій — доставка підписаного запиту отримувачу (SRS-FUN-03.1–03.3, SRS-NFR-SEC-04; зовнішня сутність «Отримувач» у SRS 2.2). OAS 3.1 визначає поле верхнього рівня `webhooks` — «The incoming webhooks that MAY be received as part of this API» [S1]. Standard Webhooks: заголовки `webhook-id`, `webhook-timestamp` (ціле, секунди Unix), `webhook-signature` (список `v1,<base64>` через пробіл) [S9]. Без опису отримувачі не мають машинозчитуваного контракту заголовків і класифікації кодів відповіді.
 
 **Виправлення.**
+
 ```yaml
 webhooks:
   deliveredEvent:
@@ -623,6 +666,7 @@ webhooks:
 **Проблема.** SRS-NFR-SEC-01 виключає `/healthz` і `/readyz` з вимоги автентифікації; без явного `security: []` перевірка «100% маршрутів захищені» (RTM, перебір через `DiscoveryService`) і контракт розходяться. Проби не публікуються через вхідний контролер.
 
 **Виправлення.**
+
 ```yaml
   /healthz:
     get:
@@ -650,11 +694,13 @@ webhooks:
 **Фрагмент.** Кожна операція (рядки 19, 37, 52, 70) містить лише одну успішну відповідь; `components.responses` відсутній.
 
 **Проблема.**
+
 1. SRS-NFR-MNT-02: помилки — `application/problem+json`; SRS-FUN-01.2: 422 з тілом RFC 9457 і переліком порушень.
 2. RFC 9457 заміщує RFC 7807; члени `type`, `title`, `status`, `detail`, `instance`; за відсутності `type` значення — `about:blank`; `status` — дорадчий, але генератор MUST використовувати той самий код у HTTP-відповіді; розширення дозволені, приклад валідаційних помилок — масив `errors` з `detail` і `pointer` [S2].
 3. Перевірка `status_code_conformance` Schemathesis вважає код документованим, якщо він наведений в операції **або визначено `default`** [S15]. Лише `default` маскує недокументовані коди; потрібні явні коди + `default`.
 
 **Виправлення.**
+
 ```yaml
 components:
   schemas:
@@ -727,10 +773,11 @@ components:
       schema: { type: string }
       example: Bearer realm="whp"
 ```
+
 Каталог типів проблем (`type`, база URI — домен API; `example.com` — заповнювач):
 
 | `type` (суфікс `/problems/…`) | Код | Умова | Вимога |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | `invalid-json` | 400 | тіло не є JSON | SRS-FUN-01.1 |
 | `invalid-idempotency-key` | 400 | заголовок не є sf-string або > 255 | SRS-FUN-01.4, [S5] |
 | `invalid-query` | 400 | `started_from ≥ started_to`, `limit` > 100, недійсний курсор | SRS-FUN-07.2 |
@@ -759,6 +806,7 @@ components:
 **Проблема.** SRS явно фіксує коди для прийому (усі Must): 413 (FUN-01.1), 422 (FUN-01.2, 01.3, 01.5), 409 (FUN-01.5), 503 + `Retry-After` (FUN-01.6, REL-11), 429 + цілочисельний `Retry-After` ≥ 1 (FUN-05.1), 401/403 (SEC-01). RTM SRS-NFR-MNT-02: Schemathesis — «0 невідповідностей схемі»; кожен із цих кодів без документації — невідповідність. RFC 9110: 413 — «Content Too Large», 415 — формат не підтримується, 422 — «Unprocessable Content» (синтаксис коректний, інструкції не обробляються) [S3]. Відрізнення 400 (невалідний JSON) від 422 (валідний JSON, порушення схеми) відповідає цим визначенням.
 
 **Виправлення.**
+
 ```yaml
   /v1/events:
     post:
@@ -797,12 +845,14 @@ components:
 **Фрагмент.** У `POST /v1/events` (рядки 7–28) параметри відсутні.
 
 **Проблема.**
+
 1. SRS-FUN-01.4–01.5 (Must) визначають поведінку за `Idempotency-Key`; контракт заголовка не містить, клієнти постачальника не знають про механізм.
 2. draft-ietf-httpapi-idempotency-key-header-09 (21.11.2026, Standards Track, статус «I-D Exists», діє до 25.05.2027) [S5]: поле — Item Structured Header Field, значення «MUST be a String» (sf-string, у подвійних лапках); рекомендовано UUID або подібний випадковий ідентифікатор; ресурс SHOULD визначити і опублікувати політику строку дії ключа; коди: 400 — ключ відсутній для операції, що його вимагає; 409 — повтор під час обробки оригіналу; 422 — ключ повторно використано з іншим payload; тіла — `application/problem+json`. Коди 409/422 SRS-FUN-01.5 збігаються з draft.
 3. ERD v2: `idempotency_keys.idempotency_key text ≤ 255`, PK `(environment_id, idempotency_key)`, `expires_at = created_at + 24 год` — обмеження довжини в контракті відсутнє.
 4. SRS не фіксує, чи заголовок обов'язковий. Рішення в контракті: необов'язковий (SRS-FUN-01.4 описує поведінку «за наявності ключа»); у разі обов'язковості додається 400 `idempotency-key-missing`.
 
 **Виправлення.**
+
 ```yaml
 components:
   parameters:
@@ -820,6 +870,7 @@ components:
         pattern: '^"[ !#-\[\]-~]{1,255}"$'
       example: '"8e03978e-40d5-43e8-bc93-6894a57f9324"'
 ```
+
 Примітка. Вимога sf-string (лапки) з draft несумісна з клієнтами, що надсилають значення без лапок **[НП]** щодо поширеності; вибір формату фіксується в описі контракту й у SRS-FUN-01.4.
 
 ### A3-04 · В · 429 і `Retry-After` в API керування
@@ -829,6 +880,7 @@ components:
 **Проблема.** SRS-NFR-SEC-18 (Should): ≤ 10 запитів/с до API керування на середовище клієнта, перевищення — 429 (RTM: «11-й запит за секунду → 429»). RFC 6585: 429 MAY містити `Retry-After`; спосіб ідентифікації користувача і підрахунку запитів не визначено специфікацією [S4] — тобто ключ лімітування (середовище клієнта з облікових даних) фіксує контракт. SRS-FUN-05.1 обмежує `Retry-After` до цілого ≥ 1 с; RFC 9110 допускає також HTTP-date, тому обмеження формату вказується в схемі заголовка.
 
 **Виправлення.** Відповідь `TooManyRequests` (A3-01) з `Retry-After` додається до всіх операцій API керування:
+
 ```yaml
         '429':
           $ref: '#/components/responses/TooManyRequests'
@@ -839,6 +891,7 @@ components:
 **Фрагмент (рядки 29–43).** Лише `'200'`.
 
 **Проблема.**
+
 1. SRS-FUN-04.5 (Must) / SRS-NFR-SEC-05: SSRF-фільтр під час реєстрації; SRS-NFR-SEC-02: `http` у профілі `prod` → 422. Код для SSRF SRS не фіксує; контракт має визначити 422 `endpoint-url-forbidden`.
 2. SRS-NFR-SEC-18: 101-й endpoint → 422 (RTM).
 3. Значення поза діапазонами ERD v2 (`timeout_s` 1–30, `max_concurrency` 1–100) → 422 з `errors[]`.
@@ -846,6 +899,7 @@ components:
 5. Секрет не повертається в помилці; тіло помилки не містить значення URL, якщо воно містить облікові дані **[НП]** щодо наявності облікових даних у URL отримувачів.
 
 **Виправлення.**
+
 ```yaml
   /v1/endpoints:
     post:
@@ -882,6 +936,7 @@ components:
 **Фрагмент (рядки 61–72).** Лише `'200'`.
 
 **Проблема.**
+
 1. `task_id` не існує або належить іншому середовищу → 404 (SRS-NFR-SEC-11).
 2. Завдання не в стані `dlq` (ERD v2 `task_state`: `pending`, `scheduled`, `in_flight`, `parked`, `succeeded`) → 409 `task-not-in-dlq`. Подвійне натискання в порталі: перший запит переводить завдання в `scheduled`, другий отримує 409; повторної постановки немає.
 3. Endpoint у стані `disabled`: за SRS-FUN-06.4 нові завдання такого endpoint-а переносяться до DLQ, отже replay повертає завдання до DLQ без спроби → 409 `endpoint-disabled`.
@@ -889,6 +944,7 @@ components:
 5. СУБД недоступна → 503 + `Retry-After` (SRS-NFR-REL-11 для API прийому; поширення на API керування не зафіксоване SRS).
 
 **Виправлення.**
+
 ```yaml
       responses:
         '202':
@@ -917,6 +973,7 @@ components:
 **Проблема.** Endpoint іншого середовища → 404 (SRS-NFR-SEC-11); `started_from ≥ started_to`, `limit` поза 1–100, недійсний або підроблений курсор → 400; роль без права перегляду → 403. Курсор кодує позицію keyset і не повинен приймати значення іншого endpoint-а (перевірка підпису або вбудованого `endpoint_id` у курсорі) **[НП]** щодо способу реалізації.
 
 **Виправлення.**
+
 ```yaml
       responses:
         '200':
@@ -939,7 +996,7 @@ components:
 **Проблема і рішення для контракту.**
 
 | Випадок | Рішення | Код |
-|---|---|---|
+| --- | --- | --- |
 | Подія з архівованим типом (SRS-FUN-11) | трактувати як незареєстрований тип | 422 `unknown-event-type` |
 | Подія з `schema_version` у стані `deprecated_at` | приймати; повертати попередження в заголовку не передбачено | 202 |
 | Несумісна нова версія схеми (SRS-FUN-11) і постачальник без явної версії | валідувати за версією з поля `schema_version`; за відсутності — остання не застаріла (A4-08) | 202 / 422 |
@@ -955,6 +1012,7 @@ components:
 **Проблема.** draft-ietf-httpapi-ratelimit-headers-12 (20.11.2026, Standards Track, діє до 24.05.2027) визначає поля `RateLimit-Policy`, `RateLimit`, `RateLimit-Partition`; за наявності `Retry-After` він має пріоритет [S6]. Параметри поля `RateLimit` змінено між редакціями: у -10 — `r` (remaining), `t` (reset), приклад `RateLimit: "default";r=50;t=30` [S7]; у -12 — `a` (available), `w`, `pk`, `c`, приклад `RateLimit: default;a=50;w=30` [S6]. Формат нестабільний; SRS вимагає лише `Retry-After`. Старі `X-RateLimit-*` — нестандартні поля [S6].
 
 **Виправлення.** Не включати до контракту v1 як обов'язкові; за потреби — необов'язковий заголовок з посиланням на конкретну редакцію:
+
 ```yaml
       headers:
         RateLimit-Policy:
@@ -980,12 +1038,14 @@ components:
 **Фрагмент.** `components.securitySchemes` і `security` відсутні (Redocly `security-defined` ×4).
 
 **Проблема.**
+
 1. SRS-NFR-SEC-01 (Must): 100% маршрутів, крім `/healthz`, `/readyz`, повертають 401 без облікових даних і 403 за недостатньої області дії. Контракт декларує всі операції анонімними. Перевірка Schemathesis `ignored_auth` («Verifies authentication is properly enforced») [S15] не має опису механізму.
 2. Два механізми за SRS 2.2–2.3 і C4 L2: API-ключ (постачальник, оператор, автоматизація керування) і Bearer JWT OIDC від BFF порталу (SRS-NFR-SEC-12).
 3. OAS 3.1: допустимі типи `apiKey`, `http`, `mutualTLS`, `oauth2`, `openIdConnect`; `bearerFormat` — підказка про формат токена [S1]. Для схем, відмінних від `oauth2`/`openIdConnect`, масив у Security Requirement «MAY contain a list of role names which are required for the execution» [S1] — це дозволяє задокументувати RBAC (SRS 2.3) і scopes API-ключів.
 4. RFC 9110 §15.5.2: 401 MUST містити `WWW-Authenticate` [S3].
 
 **Виправлення.**
+
 ```yaml
 security:                                  # за замовчуванням — операції керування
   - PortalJwt: [env_admin]
@@ -1025,23 +1085,28 @@ paths:
     get:
       security: []
 ```
+
 Обидві схеми використовують заголовок `Authorization: Bearer`; guard NestJS розрізняє їх за форматом (JWT — три сегменти base64url; API-ключ — фіксований префікс).
 
 ### A4-02 · К · Секрет підпису читається і записується через `Endpoint`
 
 **Фрагмент (рядки 36, 43, 88–89).**
+
 ```yaml
               $ref: '#/components/schemas/Endpoint'   # запит і відповідь
         secret:
           type: string
 ```
+
 **Проблема.**
+
 1. Одна схема для запиту і відповіді: секрет повертається у відповіді створення і в будь-якій майбутній операції читання. OWASP API3:2023 (Broken Object Property Level Authorization) — розкриття чутливих властивостей і зміна захищених властивостей (mass assignment); запобігання — повертати лише вибрані властивості, дозволяти зміну лише призначених клієнту властивостей, валідувати відповіді за схемою [S10].
 2. ERD v2 `signing_secrets`: `ciphertext` (AES-256-GCM), `wrapped_dek`, `kek_key_name`, `kek_version`; значення у відкритому вигляді не зберігається (SRS-NFR-SEC-03, SRS-DC-07). Повернення секрету в `GET` вимагає розшифрування в API, що суперечить розподілу прав C4 L2 (API — лише генерація DEK, воркер — розшифрування).
 3. Секрет, заданий клієнтом, не гарантує ентропії. Standard Webhooks: симетричний секрет — випадкові 24–64 байти, base64 з префіксом `whsec_` [S9].
 4. Ротація секрету (SRS-FUN-06.2, перехідний період 1–168 год, SRS 7.1) не має операції.
 
 **Виправлення.**
+
 ```yaml
 components:
   schemas:
@@ -1086,19 +1151,23 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/SigningSecretCreated' }
 ```
+
 Схема `Endpoint` (відповідь `GET`) поля секрету не містить.
 
 ### A4-03 · В · Mass assignment: серверні поля в тілі запиту
 
 **Фрагмент (рядки 36, 78–79).**
+
 ```yaml
               $ref: '#/components/schemas/Endpoint'
         id:
           type: string
 ```
+
 **Проблема.** Клієнт може передати `id` (у ERD v2 — UUIDv7, генерується портом `IdGenerator`), а після розширення схеми — `status`, `disabled_reason`, `version`, `environment_id`. SRS-NFR-SEC-11: ідентифікатор середовища береться з облікових даних. OAS 3.1: `readOnly`/`writeOnly` — анотації; їх перевірка залежить від інструмента [S1], тому розділення на окремі схеми запиту з `additionalProperties: false` надійніше за `readOnly`.
 
 **Виправлення.**
+
 ```yaml
     EndpointCreate:
       type: object
@@ -1129,6 +1198,7 @@ paths:
 **Проблема.** SRS-NFR-SEC-11 (Must): звернення до об'єкта іншого середовища повертає 404 (OWASP API1:2023, API5:2023). Без явного 404 у кожній операції з ідентифікатором у шляху (`endpoint_id`, `task_id`, `subscription_id`, `event_type_id`, `api_key_id`, `event_id`) реалізація може повертати 403, що розкриває існування об'єкта. Ідентифікатори UUIDv7 містять 48-бітну мітку часу (ERD v2, конвенції) і не є секретом; захист — лише перевірка належності, а не непередбачуваність ідентифікатора.
 
 **Виправлення.**
+
 ```yaml
 info:
   description: |
@@ -1144,6 +1214,7 @@ components:
 # у кожній операції з параметром шляху:
         '404': { $ref: '#/components/responses/NotFound' }
 ```
+
 Схеми запитів не містять `environment_id` (A1-05, A4-03).
 
 ### A4-05 · С · Операції оператора платформи не відокремлені
@@ -1153,6 +1224,7 @@ components:
 **Проблема.** SRS 2.3: роль `platform_operator` — API-ключ, доступ лише через внутрішній Service; C4 L2: маршрути оператора не публікуються назовні. Контракт має відокремити ці операції роллю, тегом і `servers` (A1-03), щоб BFF порталу не генерував для них клієнт. ERD v2: ключ оператора — `api_keys.environment_id IS NULL`.
 
 **Виправлення.**
+
 ```yaml
 tags:
   - name: environments
@@ -1190,6 +1262,7 @@ components:
 ### A4-06 · В · Схема `Attempt` не відповідає ERD v2 і SRS-FUN-07.1
 
 **Фрагмент (рядки 90–100).**
+
 ```yaml
     Attempt:
       type: object
@@ -1203,10 +1276,11 @@ components:
         created_at:
           type: string
 ```
+
 **Проблема.**
 
 | Поле v1 | Тип v1 | ERD v2 `delivery_attempts` | SRS-FUN-07.1 | Розбіжність |
-|---|---|---|---|---|
+| --- | --- | --- | --- | --- |
 | — | — | `task_id uuid` (PK) | `task_id` | відсутнє |
 | — | — | — (через `delivery_tasks.event_id`) | `event_id` | відсутнє |
 | — | — | `endpoint_id uuid` | `endpoint_id` | відсутнє |
@@ -1222,6 +1296,7 @@ components:
 `bytea` може містити не-UTF-8 байти; у JSON подається base64 з анотацією `contentEncoding` (OAS 3.1: `contentMediaType`, `contentEncoding` — анотації без прямої валідації [S1]); довжина base64 для 1024 Б — 1368 символів. Тіло відповіді отримувача може містити персональні дані — доступ лише ролям `env_viewer`/`env_admin` свого середовища клієнта (A4-01).
 
 **Виправлення.**
+
 ```yaml
     AttemptOutcome:
       type: string
@@ -1248,6 +1323,7 @@ components:
           contentEncoding: base64
           maxLength: 1368
 ```
+
 Обмеження «одне з `status_code`, `error_class` NOT NULL» (ERD v2) у JSON Schema виражається `anyOf`; у контракті не додано, бо `response_schema_conformance` перевіряє вже `required` і типи.
 
 ### A4-07 · В · Схема `Endpoint` не відповідає ERD v2
@@ -1257,7 +1333,7 @@ components:
 **Проблема.**
 
 | Поле v1 | ERD v2 `endpoints` | Розбіжність |
-|---|---|---|
+| --- | --- | --- |
 | `id: string` | `uuid` PK | немає `format: uuid` |
 | `url: string` | `text ≤ 2048`, `https` у `prod` | немає `format`, `maxLength` |
 | `timeout: integer` | `timeout_s smallint 1–30, default 15` | ім'я, діапазон, значення за замовчуванням |
@@ -1271,6 +1347,7 @@ components:
 | `secret: string` | у `signing_secrets`, зашифровано | не повинно бути в `Endpoint` (A4-02) |
 
 **Виправлення.**
+
 ```yaml
     EndpointStatus:
       type: string
@@ -1299,6 +1376,7 @@ components:
 ### A4-08 · В · Схема події: тип, версія схеми, ідентифікатор
 
 **Фрагмент (рядки 12–18, 27–28).**
+
 ```yaml
                 type:
                   type: string
@@ -1308,13 +1386,16 @@ components:
                   event_id:
                     type: string
 ```
+
 **Проблема.**
+
 1. `type` без обмежень; ERD v2 `event_types.name`: `^[a-z0-9_.]{1,128}$`. Standard Webhooks: `type` — ідентифікатор, розділений крапками [S9].
 2. `event_id` без `format: uuid` (ERD v2: UUIDv7).
 3. SRS-FUN-11: несумісна зміна схеми створює нову версію; SRS-FUN-01.2: валідація за схемою, «зареєстрованою для значення поля `type`». Без вказання версії в запиті публікація нової несумісної версії миттєво ламає постачальників, що надсилають payload за попередньою версією. ERD v2 `events.schema_version` (FK на `event_type_versions`) зберігає версію, за якою подію валідовано, але контракт не дає способу її вказати.
 4. Неоднозначність SRS-FUN-01.2: JSON Schema застосовується до `data` чи до всього тіла. ERD v2 `events.payload` зберігає все тіло точно в отриманих байтах і доставляє його отримувачу без змін — контракт має зафіксувати, що схема типу валідує `data`, а обгортка (`type`, `schema_version`, `data`) валідується схемою контракту.
 
 **Виправлення.**
+
 ```yaml
     EventCreate:
       type: object
@@ -1339,6 +1420,7 @@ components:
       properties:
         event_id: { type: string, format: uuid }
 ```
+
 Обмеження 256 КБ (SRS-FUN-01.1) засобами JSON Schema не виражається; фіксується в `description` операції і відповіді 413.
 
 ### A4-09 · С · Відсутні межі розмірів (OWASP API4:2023)
@@ -1348,6 +1430,7 @@ components:
 **Проблема.** SRS-NFR-SEC-18 посилається на OWASP API4:2023. Без меж: необмежені рядки в `url`, `type`, назвах; необмежені масиви; необмежений розмір сторінки. ERD v2 задає межі: `url ≤ 2048`, `name 1–200`, `slug ^[a-z0-9-]{3,63}$`, `filter ≤ 4 КБ, глибина ≤ 8`, `idempotency_key ≤ 255`.
 
 **Виправлення.** Межі перенесено в схеми A4-03, A4-05–A4-08 і параметри `Limit`/`Cursor` (A2-05); для `filter`:
+
 ```yaml
     SubscriptionCreate:
       type: object
@@ -1370,6 +1453,7 @@ components:
 **Проблема.** SRS-NFR-SEC-12 визначає алгоритми, обов'язкові claims, строк дії; RTM — відхилення `alg: none`, HS256, простроченого `exp`. Без опису в `securitySchemes` вимоги не видимі розробнику BFF. SRS-FUN-07.4 вимагає передачі W3C Trace Context; заголовок `traceparent` на вході не задекларовано, тому Schemathesis не перевіряє його обробку.
 
 **Виправлення.** Опис `PortalJwt` — A4-01. Параметр:
+
 ```yaml
     Traceparent:
       name: traceparent
@@ -1388,6 +1472,7 @@ components:
 **Проблема.** SRS-NFR-SEC-01: ключ показується одноразово під час створення; зберігається SHA-256. ERD v2 `api_keys.scopes api_key_scope[]` — «`events:write`, `management:*` тощо»: домен ENUM не перелічено повністю, тому ролі Security Requirement (A4-01) не мають джерела істини. Створення ключа API-ключем (а не користувачем порталу) дозволяє ескалацію прав ключа **[НП]** щодо наміру SRS; у виправленні операції ключів доступні лише `PortalJwt: [env_admin]`.
 
 **Виправлення.**
+
 ```yaml
     ApiKeyScope:
       type: string
@@ -1410,6 +1495,7 @@ paths:
       security:
         - PortalJwt: [env_admin]
 ```
+
 Ключ ролі `platform_operator` у ENUM середовища клієнта не входить; видається поза API (початкове налаштування) — фіксується в ERD v2 і SRS.
 
 ### A4-12 · Н · `response_excerpt` і персональні дані отримувачів
@@ -1419,6 +1505,7 @@ paths:
 **Проблема.** Перші 1 КБ тіла відповіді отримувача можуть містити персональні дані третіх осіб; SRS-NFR-SEC-08 (≤ 30 діб) і SEC-13 (не в логах) застосовні. Контракт не обмежує доступ до поля окремою роллю.
 
 **Виправлення.** Поле доступне лише в `listEndpointAttempts` (ролі `env_viewer`, `env_admin`); у `description` поля — посилання на SRS-NFR-SEC-08:
+
 ```yaml
         response_excerpt:
           type: [string, 'null']
@@ -1434,7 +1521,7 @@ paths:
 Статус: **П** — покрито; **Ч** — частково; **Н** — не покрито.
 
 | Вимога | П | Зміст (стисло) | Операція у v1 | Статус | Операція у виправленому контракті | Зауваження |
-|---|---|---|---|---|---|---|
+| --- | --- | --- | --- | --- | --- | --- |
 | SRS-FUN-01.1 | Must | `POST /v1/events`, JSON, ≤ 256 КБ, 413 | `POST /v1/events` | Ч | `publishEvent` + 413, 415 | A1-02, A3-02 |
 | SRS-FUN-01.2 | Must | валідація JSON Schema, 422 problem+json | — | Н | `publishEvent` 422 `schema-violation` | A3-01, A4-08 |
 | SRS-FUN-01.3 | Must | незареєстрований `type` → 422 | — | Н | 422 `unknown-event-type` | A3-02 |
@@ -1476,7 +1563,7 @@ paths:
 ## 6. Зміни в суміжних артефактах
 
 | Артефакт | Зміна | Причина |
-|---|---|---|
+| --- | --- | --- |
 | SRS-FUN-01.2 | уточнити: JSON Schema типу валідує поле `data`; обгортка — схемою контракту | A4-08 |
 | SRS-FUN-01.4 | зафіксувати: заголовок необов'язковий / обов'язковий; формат sf-string за draft | A3-03 |
 | SRS-FUN-11, FUN-01.2 | вибір версії схеми постачальником (`schema_version`) | A4-08 |
@@ -1492,7 +1579,7 @@ paths:
 ## 7. Джерела
 
 | ID | Джерело | Що підтверджено |
-|---|---|---|
+| --- | --- | --- |
 | [S1] | [OpenAPI Specification v3.1.1](https://spec.openapis.org/oas/v3.1.1.html) | `required: true` для path-параметрів; `requestBody.required` = false за замовчуванням; ≥ 1 код у Responses; ігнорування header-параметрів `Accept`, `Content-Type`, `Authorization`; типи security schemes; role names у Security Requirement; `webhooks`; `jsonSchemaDialect`; `info.summary`, `license.identifier`; `readOnly`/`writeOnly`, `contentEncoding` як анотації; дата 3.1.1 |
 | [S2] | [RFC 9457 Problem Details for HTTP APIs](https://www.rfc-editor.org/rfc/rfc9457.html) | заміщує RFC 7807; `application/problem+json`; члени; `about:blank`; розширення `errors` з `pointer` |
 | [S3] | [RFC 9110 HTTP Semantics](https://www.rfc-editor.org/rfc/rfc9110.html) | 201 + `Location`; 202; 401 + `WWW-Authenticate`; 409; 412; 413 Content Too Large; 415; 422 Unprocessable Content; 503 + `Retry-After` |
@@ -1518,7 +1605,7 @@ paths:
 ### 8.1. Кількість за пунктами і критичністю
 
 | Пункт | К | В | С | Н | Разом |
-|---|---|---|---|---|---|
+| --- | --- | --- | --- | --- | --- |
 | A1 Синтаксис і структура | 1 | 2 | 3 | 1 | 7 |
 | A2 RESTful Best Practices | 2 | 3 | 3 | 1 | 9 |
 | A3 Помилки та Edge Cases | 3 | 4 | 2 | 1 | 10 |
@@ -1528,7 +1615,7 @@ paths:
 ### 8.2. Перелік
 
 | ID | К | Зміст |
-|---|---|---|
+| --- | --- | --- |
 | A1-01 | К | path-параметр без `required: true`; документ невалідний |
 | A1-02 | В | `requestBody` необов'язковий |
 | A1-03 | В | відсутній `servers`; маршрути оператора не відокремлені |

@@ -1,7 +1,7 @@
 # Thesis Proposal
 
 | Поле | Значення |
-|---|---|
+| --- | --- |
 | Студент | Куруляк Едуард Олександрович |
 | Науковий керівник | Прохоров Георгій Валерійович |
 | Спеціальність | F2 Інженерія програмного забезпечення |
@@ -58,7 +58,7 @@ API та delivery-воркери збираються з однієї кодов
 **Фактори та рівні:**
 
 | Фактор | Рівні |
-|---|---|
+| --- | --- |
 | Кількість ядер CPU | 1, 2, 4 |
 | Обсяг оперативної пам'яті | 512 МБ, 1 ГБ, 2 ГБ |
 | СУБД | PostgreSQL, MySQL, MongoDB |
@@ -68,7 +68,7 @@ API та delivery-воркери збираються з однієї кодов
 **Профілі навантаження:**
 
 | Профіль | Опис |
-|---|---|
+| --- | --- |
 | Базовий | Постійне навантаження від 500 запитів/хв з поступовим збільшенням |
 | Східчастий (ramp-up) | Зростання інтенсивності до точки насичення системи |
 | Піковий (spike) | Раптове багаторазове зростання навантаження на короткий проміжок часу |
@@ -84,7 +84,7 @@ API та delivery-воркери збираються з однієї кодов
 Цільові значення наведено для базової конфігурації й уточнюються після базового заміру.
 
 | Характеристика | Цільове значення | Метод перевірки |
-|---|---|---|
+| --- | --- | --- |
 | Втрата прийнятих подій | 0 при відмові будь-якого pod-а API, воркера або брокера | Експеримент із відмовами під навантаженням |
 | Латентність прийому | p95 ≤ 100 мс при 500 запитах/с | k6 |
 | Затримка доставки | p95 ≤ 2 с за доступного отримувача | k6, трасування |
@@ -113,7 +113,7 @@ API та delivery-воркери збираються з однієї кодов
 ### Попередній інструментарій та технологічний стек
 
 | Категорія | Технології |
-|---|---|
+| --- | --- |
 | Мова програмування | TypeScript |
 | Архітектурні патерни | Modular Monolith, Bounded Contexts, Ports & Adapters, Event-Driven Architecture, CQRS, Transactional Outbox, Idempotent Consumer, Circuit Breaker, Bulkhead, Dead Letter Queue, ADR |
 | Фреймворки | NestJS, Next.js, Prisma ORM, Turborepo |
@@ -174,7 +174,7 @@ The admin panel lets operators manage endpoints, subscriptions, and secrets, and
 **Factors and levels:**
 
 | Factor | Levels |
-|---|---|
+| --- | --- |
 | CPU cores | 1, 2, 4 |
 | RAM | 512 MB, 1 GB, 2 GB |
 | Database | PostgreSQL, MySQL, MongoDB |
@@ -184,7 +184,7 @@ The admin panel lets operators manage endpoints, subscriptions, and secrets, and
 **Load profiles:**
 
 | Profile | Description |
-|---|---|
+| --- | --- |
 | Baseline | Constant load starting at 500 requests/min with gradual increase |
 | Ramp-up | Increasing intensity up to the system's saturation point |
 | Spike | A sudden multi-fold load increase for a short period |
@@ -200,7 +200,7 @@ The admin panel lets operators manage endpoints, subscriptions, and secrets, and
 Target values apply to the baseline configuration and will be refined after a baseline measurement.
 
 | Attribute | Target | Verification |
-|---|---|---|
+| --- | --- | --- |
 | Loss of accepted events | 0 on failure of any API, worker, or broker pod | Failure experiment under load |
 | Ingestion latency | p95 ≤ 100 ms at 500 req/s | k6 |
 | Delivery latency | p95 ≤ 2 s with a healthy receiver | k6, tracing |
@@ -229,7 +229,7 @@ Target values apply to the baseline configuration and will be refined after a ba
 ### Preliminary Tooling and Technology Stack
 
 | Category | Technologies |
-|---|---|
+| --- | --- |
 | Programming language | TypeScript |
 | Architectural patterns | Modular Monolith, Bounded Contexts, Ports & Adapters, Event-Driven Architecture, CQRS, Transactional Outbox, Idempotent Consumer, Circuit Breaker, Bulkhead, Dead Letter Queue, ADR |
 | Frameworks | NestJS, Next.js, Prisma ORM, Turborepo |
